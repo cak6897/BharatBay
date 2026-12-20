@@ -62,10 +62,7 @@ class PackBuyer(
         scope.launch {
             try {
                 val r = ApiClient.api.purchasePack(mapOf("kind" to kind))
-                if (r.dev) {
-                    ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                    onRefresh()
-                } else if (activity != null && r.razorpayOrderId != null && r.keyId != null) {
+                if (activity != null && r.razorpayOrderId != null && r.keyId != null) {
                     pending = r
                     launchRazorpayCheckout(
                         activity, r.razorpayOrderId, r.keyId,
