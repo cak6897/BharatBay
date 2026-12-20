@@ -58,6 +58,7 @@ data class Listing(
     val pincode: String = "",
     val city: String = "",
     val state: String = "",
+    val status: String = "ACTIVE",
     val images: List<String> = emptyList(),
     val seller_name: String? = null,
 )

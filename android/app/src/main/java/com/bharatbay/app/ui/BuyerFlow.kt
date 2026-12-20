@@ -247,7 +247,7 @@ fun MyOffersTab() {
         items(offers) { o ->
             Card {
                 Column(Modifier.padding(12.dp)) {
-                    Text("“${o.listingTitle}” — ${o.city}", fontWeight = FontWeight.Medium)
+                    Text("“${o.listing_title}” — ${o.city}", fontWeight = FontWeight.Medium)
                     Text("You offered ${formatPaise(o.amountPaise)} (list ${formatPaise(o.listPricePaise)}) • ${o.status}",
                         fontSize = 13.sp)
                 }

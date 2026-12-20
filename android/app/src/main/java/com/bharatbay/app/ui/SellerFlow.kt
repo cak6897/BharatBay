@@ -96,7 +96,7 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
         items(dashboard?.offers ?: emptyList()) { o ->
             Card(colors = CardDefaults.cardColors(containerColor = BbCream)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("${o.buyerName} offers ${formatPaise(o.amountPaise)} for “${o.listingTitle}”",
+                    Text("${o.buyerName} offers ${formatPaise(o.amountPaise)} for “${o.listing_title}”",
                         fontWeight = FontWeight.Medium)
                     Text("List price ${formatPaise(o.listPricePaise)} • Buyer: ${o.buyerPhone} • ${o.buyerEmail} • KYC: ${o.buyerKyc}",
                         fontSize = 12.sp)
@@ -185,14 +185,14 @@ fun CreateListingTab(kycOk: Boolean, onCreated: () -> Unit) {
                 label = { Text("PIN code (Karnataka 56–59xxxx / Goa 403xxx)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
-                supportingText = { stateOk?.let { Text("✔ $state", fontSize = 11.sp) } })
+                supportingText = { stateOk?.let { Text("✔ $stateOk", fontSize = 11.sp) } })
         }
         item {
             OutlinedTextField(value = desc, onValueChange = { desc = it.take(500) },
                 label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { pickImage.launch("image/*") }, enabled = images.size < 4,
                     colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
                     Text("Add photo (${images.size}/4)")
