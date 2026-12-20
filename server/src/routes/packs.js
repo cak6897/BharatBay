@@ -4,6 +4,7 @@ import { query, withTransaction } from '../db.js';
 import { requireAuth, requireKyc, audit } from '../auth.js';
 import { config } from '../config.js';
 import { evaluatePayment } from '../rules.js';
+import { markPurchasePaid } from '../purchase-grants.js';
 import { unmaskCredits } from './offers.js';
 
 export const packsRouter = Router();
@@ -103,20 +104,22 @@ packsRouter.post('/payments/webhook', async (req, res) => {
     const { rows } = await query(
       'SELECT id, amount_paise, status FROM purchases WHERE provider_ref = $1', [orderId]);
     const purchase = rows[0];
-    if (purchase && purchase.status === 'PENDING') {
+    if (purchase && ['PENDING', 'EXPIRED'].includes(purchase.status)) {
       if (payment?.currency !== 'INR' || Number(payAmount) !== Number(purchase.amount_paise)) {
-        await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1`, [purchase.id]);
-        await audit('system', null, 'purchase_amount_mismatch', { purchase_id: purchase.id });
+        const failed = await query(
+          `UPDATE purchases SET status = 'FAILED'
+           WHERE id = $1 AND status IN ('PENDING','EXPIRED')`,
+          [purchase.id],
+        );
+        if (failed.rowCount > 0) {
+          await audit('system', null, 'purchase_amount_mismatch', { purchase_id: purchase.id });
+        }
       } else {
         await withTransaction(async (client) => {
-          const r = await client.query(
-            `UPDATE purchases SET status = 'PAID', paid_at = now()
-             WHERE id = $1 AND status = 'PENDING' RETURNING id`, [purchase.id]);
-          if (r.rows[0]) {
-            await client.query(
-              'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
-              ['system', 'purchase_paid', JSON.stringify({ purchase_id: purchase.id, order_id: orderId })]);
-          }
+          await markPurchasePaid(client, purchase.id, 'purchase_paid', {
+            purchase_id: purchase.id,
+            order_id: orderId,
+          });
         });
       }
     }
@@ -163,7 +166,9 @@ packsRouter.post('/payments/verify', requireAuth, async (req, res) => {
   const purchase = rows[0];
   if (!purchase) return res.status(404).json({ error: 'no_purchase' });
   if (purchase.status === 'PAID') return res.json({ status: 'PAID' }); // idempotent
-  if (purchase.status !== 'PENDING') return res.status(409).json({ error: 'purchase_not_pending' });
+  if (!['PENDING', 'EXPIRED'].includes(purchase.status)) {
+    return res.status(409).json({ error: 'purchase_not_pending', status: purchase.status });
+  }
 
   const verdict = evaluatePayment(payment, purchase);
   if (!verdict.ok) {
@@ -178,15 +183,13 @@ packsRouter.post('/payments/verify', requireAuth, async (req, res) => {
     return res.status(400).json({ error: verdict.error });
   }
 
-  await withTransaction(async (client) => {
-    const r = await client.query(
-      `UPDATE purchases SET status = 'PAID', paid_at = now()
-       WHERE id = $1 AND status = 'PENDING' RETURNING id`, [purchase.id]);
-    if (r.rows[0]) {
-      await client.query(
-        'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
-        ['system', 'purchase_paid_verified', JSON.stringify({ purchase_id: purchase.id, payment_id: paymentId })]);
-    }
+  const status = await withTransaction(async (client) => {
+    return markPurchasePaid(client, purchase.id, 'purchase_paid_verified', {
+      purchase_id: purchase.id,
+      payment_id: paymentId,
+    });
   });
-  res.json({ status: 'PAID' });
+  if (status === 'PAID') return res.json({ status });
+  if (!status) return res.status(404).json({ error: 'no_purchase' });
+  return res.status(409).json({ error: 'purchase_state_changed', status });
 });

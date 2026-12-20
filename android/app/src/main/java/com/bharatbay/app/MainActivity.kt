@@ -51,7 +51,7 @@ fun BharatBayApp() {
                         } else {
                             Toast.makeText(
                                 ctx,
-                                "Payment received — confirmation pending; wallet will update automatically.",
+                                "Payment received — confirmation pending. Once confirmed, tap Refresh wallet to see your credits.",
                                 Toast.LENGTH_LONG,
                             ).show()
                         }
