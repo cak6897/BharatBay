@@ -7,8 +7,20 @@ import androidx.compose.runtime.*
 import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.SessionStore
 import com.bharatbay.app.ui.*
+import com.razorpay.PaymentResultListener
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), PaymentResultListener {
+
+    override fun onPaymentSuccess(razorpayPaymentId: String?) {
+        RazorpayResult.events.value =
+            RazorpayEvent.Success(razorpayPaymentId ?: "")
+    }
+
+    override fun onPaymentError(code: Int, response: String?) {
+        RazorpayResult.events.value =
+            RazorpayEvent.Failure(code, response ?: "payment failed")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SessionStore.init(this)

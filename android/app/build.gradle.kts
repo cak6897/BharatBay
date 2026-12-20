@@ -13,8 +13,8 @@ android {
         applicationId = "com.bharatbay.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("String", "API_BASE_URL", "\"${System.getenv("BB_API_BASE_URL") ?: "http://10.0.2.2:8080/"}\"")
     }
 
@@ -50,4 +50,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.razorpay:checkout:1.6.38")
 }

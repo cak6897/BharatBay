@@ -71,7 +71,14 @@ push touching `android/**`.
 | KYC | `POST /kyc/init`, `POST /kyc/mock-verify`, `GET /kyc/digilocker/callback`, `GET /kyc/status` |
 | Listings | `POST /listings`, `GET /listings` (pincode/radius/state/q/sort), `GET /listings/:id`, `GET /seller/listings`, `GET /seller/dashboard` |
 | Offers | `POST /offers`, `POST /offers/:id/decision`, `GET /offers/mine` |
-| Packs | `GET /wallet`, `POST /packs/purchase`, `POST /payments/webhook`, `POST /payments/dev-confirm` |
+| Packs | `GET /wallet`, `POST /packs/purchase`, `POST /payments/verify`, `POST /payments/webhook`, `POST /payments/dev-confirm` |
+
+**Razorpay flow:** the app calls `POST /packs/purchase` (server creates a
+Razorpay order for exactly ₹299 — amount is enforced server-side), opens the
+native Razorpay Checkout sheet, and on success calls `POST /payments/verify`.
+The server then fetches the payment entity **directly from the Razorpay API**
+and grants the pack only if order_id matches, amount matches, and the payment
+is captured. The HMAC-verified webhook remains the redundant grant path.
 | Contacts | `POST /contacts/unmask` |
 
 See `docs/PRICING.md` and `docs/KYC-DIGILOCKER.md` for rules and compliance design.

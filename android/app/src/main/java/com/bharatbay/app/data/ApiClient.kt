@@ -75,6 +75,9 @@ interface BharatBayApi {
     @POST("payments/dev-confirm")
     suspend fun devConfirm(@Body body: Map<String, Long>): Map<String, String>
 
+    @POST("payments/verify")
+    suspend fun verifyPayment(@Body body: Map<String, String>): Map<String, String>
+
     @POST("contacts/unmask")
     suspend fun unmask(@Body body: Map<String, Long>): UnmaskResp
 }

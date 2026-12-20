@@ -122,6 +122,63 @@ packsRouter.post('/payments/webhook', async (req, res) => {
   res.json({ ok: true });
 });
 
+/**
+ * POST /payments/verify { purchase_id, razorpay_payment_id }
+ * Client-side checkout callback: fetch the payment entity straight from the
+ * Razorpay API and confirm order + amount + captured status before granting.
+ * (More authoritative than trusting client-sent signatures; the webhook
+ * remains the redundant path.)
+ */
+packsRouter.post('/payments/verify', async (req, res) => {
+  if (!config.razorpay.enabled) return res.status(503).json({ error: 'payments_not_configured' });
+  const purchaseId = Number(req.body?.purchase_id);
+  const paymentId = String(req.body?.razorpay_payment_id || '');
+  if (!purchaseId || !/^pay_[A-Za-z0-9]{8,}$/.test(paymentId)) {
+    return res.status(400).json({ error: 'invalid_body' });
+  }
+
+  const { rows } = await query(
+    'SELECT id, amount_paise, provider_ref, status FROM purchases WHERE id = $1 AND user_id = $2',
+    [purchaseId, req.auth.userId]);
+  const purchase = rows[0];
+  if (!purchase) return res.status(404).json({ error: 'no_purchase' });
+  if (purchase.status === 'PAID') return res.json({ status: 'PAID' }); // idempotent
+  if (purchase.status === 'FAILED') return res.status(409).json({ error: 'purchase_failed' });
+
+  const payRes = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}`, {
+    headers: {
+      Authorization: `Basic ${Buffer.from(
+        `${config.razorpay.keyId}:${config.razorpay.keySecret}`).toString('base64')}`,
+    },
+  });
+  if (!payRes.ok) return res.status(502).json({ error: 'payment_lookup_failed' });
+  const payment = await payRes.json();
+
+  if (payment.order_id !== purchase.provider_ref) {
+    return res.status(400).json({ error: 'order_mismatch' });
+  }
+  if (Number(payment.amount) !== Number(purchase.amount_paise)) {
+    await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1`, [purchase.id]);
+    await audit('system', null, 'purchase_amount_mismatch_verify', { purchase_id: purchase.id });
+    return res.status(400).json({ error: 'amount_mismatch' });
+  }
+  if (payment.status !== 'captured' && payment.status !== 'authorized') {
+    return res.status(402).json({ error: 'payment_not_captured', status: payment.status });
+  }
+
+  await withTransaction(async (client) => {
+    const r = await client.query(
+      `UPDATE purchases SET status = 'PAID', paid_at = now()
+       WHERE id = $1 AND status = 'PENDING' RETURNING id`, [purchase.id]);
+    if (r.rows[0]) {
+      await client.query(
+        'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
+        ['system', 'purchase_paid_verified', JSON.stringify({ purchase_id: purchase.id, payment_id: paymentId })]);
+    }
+  });
+  res.json({ status: 'PAID' });
+});
+
 // Dev-only confirm (used when Razorpay keys are absent in dev/demo)
 packsRouter.post('/payments/dev-confirm', async (req, res) => {
   if (!config.devMode) return res.status(403).json({ error: 'disabled' });

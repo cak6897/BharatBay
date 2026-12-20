@@ -14,6 +14,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.filterNotNull
 import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.Listing
 import com.bharatbay.app.data.ListingDetail
@@ -260,11 +261,23 @@ fun MyOffersTab() {
 @Composable
 fun PacksTab(onPurchased: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
     var wallet by remember { mutableStateOf<com.bharatbay.app.data.Wallet?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var paying by remember { mutableStateOf(false) }
 
     suspend fun load() { try { wallet = ApiClient.api.wallet() } catch (_: Exception) { } }
     LaunchedEffect(Unit) { load() }
+
+    val buyer = remember {
+        PackBuyer(scope, activity,
+            onRefresh = { load(); onPurchased() },
+            onError = { err = it },
+            onBusy = { paying = it })
+    }
+    LaunchedEffect(Unit) {
+        RazorpayResult.events.filterNotNull().collect { buyer.handle(it) }
+    }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card {
@@ -274,33 +287,19 @@ fun PacksTab(onPurchased: () -> Unit) {
             }
         }
         Button(
-            onClick = {
-                scope.launch {
-                    try {
-                        val r = ApiClient.api.purchasePack(mapOf("kind" to "BUYER_PACK"))
-                        if (r.dev) ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                        load(); onPurchased()
-                    } catch (e: Exception) { err = "Purchase failed" }
-                }
-            },
+            onClick = { buyer.buy("BUYER_PACK", "Buyer Pack: 9 seller contact unmaskings") },
+            enabled = !paying,
             colors = ButtonDefaults.buttonColors(containerColor = BbSaffron),
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Buyer Pack — ₹299 for 9 seller contacts") }
+        ) { Text(if (paying) "Processing…" else "Buyer Pack — ₹299 for 9 seller contacts") }
         Button(
-            onClick = {
-                scope.launch {
-                    try {
-                        val r = ApiClient.api.purchasePack(mapOf("kind" to "BUYER_EXTRA_UNMASKS"))
-                        if (r.dev) ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                        load(); onPurchased()
-                    } catch (e: Exception) { err = "Purchase failed" }
-                }
-            },
+            onClick = { buyer.buy("BUYER_EXTRA_UNMASKS", "9 additional seller contact unmaskings") },
+            enabled = !paying,
             colors = ButtonDefaults.buttonColors(containerColor = BbNavy),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Top-up — ₹299 for 9 more contacts") }
         ErrorText(err)
-        Text("Payments via Razorpay. In dev/demo mode purchases are granted instantly for testing.",
+        Text("Payments via Razorpay Checkout. In dev/demo mode purchases are granted instantly for testing.",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

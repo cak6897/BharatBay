@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.CreateListingReq
 import com.bharatbay.app.data.SellerDashboard
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -56,7 +57,18 @@ fun SellerFlow(kycStatus: String, onVerifyKyc: () -> Unit) {
 @Composable
 fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val activity = LocalContext.current as? androidx.activity.ComponentActivity
     var err by remember { mutableStateOf<String?>(null) }
+    var paying by remember { mutableStateOf(false) }
+    val buyer = remember {
+        PackBuyer(scope, activity,
+            onRefresh = { onChanged() },
+            onError = { err = it },
+            onBusy = { paying = it })
+    }
+    LaunchedEffect(Unit) {
+        RazorpayResult.events.filterNotNull().collect { buyer.handle(it) }
+    }
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Card {
@@ -65,18 +77,12 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
                         fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            scope.launch {
-                                try {
-                                    val r = ApiClient.api.purchasePack(mapOf("kind" to "SELLER_EXTRA_LISTING"))
-                                    if (r.dev) ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                                    onChanged()
-                                } catch (e: Exception) { err = "Purchase failed" }
-                            }
-                        }, colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
-                            Text("+1 Listing ₹299")
+                        Button(onClick = { buyer.buy("SELLER_PACK", "Seller Pack: 1 listing (up to 4 images)") },
+                            enabled = !paying,
+                            colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
+                            Text(if (paying) "Processing…" else "Buy 1 Listing ₹299")
                         }
-                        Text("First pack: ₹299 = 1 listing\n(up to 4 images)", fontSize = 11.sp,
+                        Text("₹299 = 1 listing (up to 4 images)\nPaid via Razorpay Checkout", fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.CenterVertically))
                     }
                     ErrorText(err)
