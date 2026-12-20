@@ -58,23 +58,52 @@ class PackBuyer(
     private var pending: PurchaseResp? = null
 
     fun buy(kind: String, description: String) {
+        if (pending != null) {
+            onError("Complete the current payment first")
+            return
+        }
         onBusy(true)
         scope.launch {
             try {
                 val r = ApiClient.api.purchasePack(mapOf("kind" to kind))
-                if (activity != null && r.razorpayOrderId != null && r.keyId != null) {
-                    pending = r
-                    launchRazorpayCheckout(
-                        activity, r.razorpayOrderId, r.keyId,
-                        r.amountPaise ?: 29900L, description)
-                } else {
-                    onError("Payments not configured on server")
-                }
+                openCheckout(r, description)
             } catch (e: Exception) {
                 onError("Purchase failed — try again")
             } finally {
                 onBusy(false)
             }
+        }
+    }
+
+    fun renewListing(listingId: Long) {
+        if (pending != null) {
+            onError("Complete the current payment first")
+            return
+        }
+        onBusy(true)
+        scope.launch {
+            try {
+                val r = ApiClient.api.purchasePack(mapOf(
+                    "kind" to "LISTING_RENEWAL",
+                    "listing_id" to listingId.toString(),
+                ))
+                openCheckout(r, "Renew listing for 90 days")
+            } catch (e: Exception) {
+                onError("Renewal failed — try again")
+            } finally {
+                onBusy(false)
+            }
+        }
+    }
+
+    private fun openCheckout(order: PurchaseResp, description: String) {
+        if (activity != null && order.razorpayOrderId != null && order.keyId != null) {
+            pending = order
+            launchRazorpayCheckout(
+                activity, order.razorpayOrderId, order.keyId,
+                order.amountPaise ?: 29900L, description)
+        } else {
+            onError("Payments not configured on server")
         }
     }
 

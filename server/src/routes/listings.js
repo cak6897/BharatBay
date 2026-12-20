@@ -37,8 +37,12 @@ export async function listingCredits(userId, runQuery = query) {
      WHERE user_id = $1 AND status = 'PAID' AND kind IN ('SELLER_PACK','SELLER_EXTRA_LISTING')`,
     [userId],
   );
-  const { rows: created } = await runQuery('SELECT COUNT(*)::int AS n FROM listings WHERE seller_id = $1', [userId]);
-  return Number(rows[0].bought) - Number(created[0].n);
+  const { rows: used } = await runQuery(
+    `SELECT COUNT(*)::int AS n FROM listing_credit_uses u
+     JOIN purchases p ON p.id = u.purchase_id WHERE p.user_id = $1`,
+    [userId],
+  );
+  return Number(rows[0].bought) - Number(used[0].n);
 }
 
 // ---------- create listing (KYC + 1 listing credit + max 4 images) ----------
@@ -76,6 +80,17 @@ listingsRouter.post('/listings', requireAuth, requireKyc, async (req, res) => {
       if (credits < 1) {
         throw Object.assign(new Error('no_listing_credits'), { status: 402, code: 'no_listing_credits' });
       }
+      const { rows: availableCredits } = await client.query(
+        `SELECT p.id FROM purchases p
+         WHERE p.user_id = $1 AND p.status = 'PAID'
+           AND p.kind IN ('SELLER_PACK','SELLER_EXTRA_LISTING')
+           AND p.qty > (SELECT COUNT(*) FROM listing_credit_uses u WHERE u.purchase_id = p.id)
+         ORDER BY p.paid_at, p.id LIMIT 1 FOR UPDATE`,
+        [req.auth.userId],
+      );
+      if (!availableCredits[0]) {
+        throw Object.assign(new Error('no_listing_credits'), { status: 402, code: 'no_listing_credits' });
+      }
       const { rows } = await client.query(
         `INSERT INTO listings (seller_id, vehicle_type, title, make, model, year, km, fuel, transmission,
            price_paise, description, pincode, city, state)
@@ -85,6 +100,10 @@ listingsRouter.post('/listings', requireAuth, requireKyc, async (req, res) => {
          Number(b.year), Number(b.km), String(b.fuel || 'Petrol').slice(0, 20),
          String(b.transmission || 'Manual').slice(0, 20), String(b.price_paise),
          String(b.description || '').slice(0, 2000), pincode, city, state],
+      );
+      await client.query(
+        'INSERT INTO listing_credit_uses (purchase_id, listing_id) VALUES ($1,$2)',
+        [availableCredits[0].id, rows[0].id],
       );
       for (let i = 0; i < savedImages.length; i++) {
         const url = savedImages[i];
@@ -108,7 +127,7 @@ listingsRouter.post('/listings', requireAuth, requireKyc, async (req, res) => {
 listingsRouter.get('/listings', async (req, res) => {
   const { pincode, radius_km, state, q, min_price, max_price, sort, limit, vehicle_type } = req.query;
   const params = [];
-  const where = ["l.status = 'ACTIVE'"];
+  const where = ["l.status = 'ACTIVE'", 'l.expires_at > now()'];
   const type = vehicle_type ? String(vehicle_type).toUpperCase() : null;
   if (type && !['CAR', 'BIKE'].includes(type)) return res.status(400).json({ error: 'invalid_vehicle_type' });
   if (type) {
@@ -178,7 +197,8 @@ listingsRouter.get('/listings/:id', async (req, res) => {
   if (!Number.isSafeInteger(listingId) || listingId < 1) return res.status(404).json({ error: 'not_found' });
   const { rows } = await query(
     `SELECT l.*, u.name AS seller_name, u.phone AS seller_phone, u.email AS seller_email
-     FROM listings l JOIN users u ON u.id = l.seller_id WHERE l.id = $1`,
+     FROM listings l JOIN users u ON u.id = l.seller_id
+     WHERE l.id = $1 AND l.expires_at > now()`,
     [listingId],
   );
   const l = rows[0];
@@ -217,7 +237,7 @@ listingsRouter.get('/seller/listings', requireAuth, async (req, res) => {
   const { rows } = await query(
     `SELECT l.*, COALESCE((SELECT json_agg(li.url ORDER BY li.ord) FROM listing_images li
        WHERE li.listing_id = l.id), '[]'::json) AS images
-     FROM listings l WHERE l.seller_id = $1 ORDER BY l.created_at DESC`,
+     FROM listings l WHERE l.seller_id = $1 AND l.expires_at > now() ORDER BY l.created_at DESC`,
     [req.auth.userId],
   );
   res.json({ listings: rows });
@@ -227,8 +247,8 @@ listingsRouter.get('/seller/listings', requireAuth, async (req, res) => {
 listingsRouter.get('/seller/dashboard', requireAuth, async (req, res) => {
   const credits = await listingCredits(req.auth.userId);
   const { rows: listings } = await query(
-    `SELECT id, title, price_paise, status, pincode, city, created_at FROM listings
-     WHERE seller_id = $1 ORDER BY created_at DESC`, [req.auth.userId],
+    `SELECT id, title, price_paise, status, pincode, city, created_at, expires_at FROM listings
+     WHERE seller_id = $1 AND expires_at > now() ORDER BY created_at DESC`, [req.auth.userId],
   );
   const { rows: offers } = await query(
     `SELECT o.id, o.listing_id, o.amount_paise, o.status, o.created_at,
@@ -238,7 +258,7 @@ listingsRouter.get('/seller/dashboard', requireAuth, async (req, res) => {
      FROM offers o
      JOIN listings l ON l.id = o.listing_id
      JOIN users b ON b.id = o.buyer_id
-     WHERE l.seller_id = $1
+     WHERE l.seller_id = $1 AND l.expires_at > now()
        AND EXISTS (SELECT 1 FROM unmask_events u WHERE u.buyer_id = o.buyer_id AND u.listing_id = o.listing_id)
      ORDER BY o.created_at DESC`, [req.auth.userId],
   );

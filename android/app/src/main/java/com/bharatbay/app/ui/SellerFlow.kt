@@ -76,6 +76,8 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Listing credits left: ${dashboard?.listingCredits ?: "-"}",
                         fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Each listing lasts 90 days. Listings not renewed by expiry are deleted.",
+                        fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
@@ -83,13 +85,13 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
                                 (dashboard?.listingCredits ?: 0) == 0
                             buyer.buy(
                                 if (firstPack) "SELLER_PACK" else "SELLER_EXTRA_LISTING",
-                                "Seller pack: 1 listing (up to 4 images)")
+                                "Seller listing: 90 days (up to 4 images)")
                         }, enabled = !paying, colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
                             Text(if (paying) "Processing…"
                                 else if (dashboard?.listings.isNullOrEmpty() == true && dashboard?.listingCredits == 0)
                                 "Start selling · ₹299" else "+1 Listing · ₹299")
                         }
-                        Text("First pack: ₹299 = 1 listing\n(up to 4 images)", fontSize = 11.sp,
+                        Text("₹299 = 1 listing for 90 days\n(up to 4 images)", fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.CenterVertically))
                     }
                     ErrorText(err)
@@ -103,6 +105,17 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
                     Text(l.title, fontWeight = FontWeight.Medium)
                     Text("${if (l.vehicleType == "BIKE") "Bike" else "Car"} • ${l.city} • ${l.pincode} • ${formatPaise(l.pricePaise)} • ${l.status}",
                         fontSize = 12.sp)
+                    if (l.expiresAt.isNotBlank()) {
+                        Text("Valid until ${l.expiresAt.take(10)}", fontSize = 12.sp)
+                    }
+                    if (l.status == "ACTIVE") {
+                        OutlinedButton(
+                            onClick = { buyer.renewListing(l.id) },
+                            enabled = !paying,
+                        ) {
+                            Text("Renew 90 days · ₹299")
+                        }
+                    }
                 }
             }
         }
@@ -293,7 +306,7 @@ fun CreateListingTab(kycOk: Boolean, onCreated: () -> Unit) {
                     (price.toLongOrNull() ?: 0) > 0 && stateOk != null,
                 colors = ButtonDefaults.buttonColors(containerColor = BbSaffron),
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (busy) "Publishing…" else "Publish listing (uses 1 credit)") }
+            ) { Text(if (busy) "Publishing…" else "Publish listing (uses 1 paid credit)") }
         }
     }
 }

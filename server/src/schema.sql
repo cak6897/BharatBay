@@ -79,14 +79,20 @@ CREATE TABLE IF NOT EXISTS listings (
   city TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','SOLD','EXPIRED')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + INTERVAL '90 days')
 );
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS vehicle_type TEXT NOT NULL DEFAULT 'CAR';
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+UPDATE listings SET expires_at = created_at + INTERVAL '90 days' WHERE expires_at IS NULL;
+ALTER TABLE listings ALTER COLUMN expires_at SET DEFAULT (now() + INTERVAL '90 days');
+ALTER TABLE listings ALTER COLUMN expires_at SET NOT NULL;
 ALTER TABLE listings DROP CONSTRAINT IF EXISTS listings_vehicle_type_check;
 ALTER TABLE listings ADD CONSTRAINT listings_vehicle_type_check
   CHECK (vehicle_type IN ('CAR','BIKE'));
 CREATE INDEX IF NOT EXISTS idx_listings_pincode ON listings(pincode);
 CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status);
+CREATE INDEX IF NOT EXISTS idx_listings_expires_at ON listings(expires_at);
 
 CREATE TABLE IF NOT EXISTS listing_images (
   id BIGSERIAL PRIMARY KEY,
@@ -101,16 +107,47 @@ CREATE TABLE IF NOT EXISTS purchases (
   id BIGSERIAL PRIMARY KEY,
   user_id BIGINT NOT NULL REFERENCES users(id),
   kind TEXT NOT NULL CHECK (kind IN
-    ('SELLER_PACK','SELLER_EXTRA_LISTING','BUYER_PACK','BUYER_EXTRA_UNMASKS')),
+    ('SELLER_PACK','SELLER_EXTRA_LISTING','LISTING_RENEWAL','BUYER_PACK','BUYER_EXTRA_UNMASKS')),
   qty INT NOT NULL DEFAULT 1,
   amount_paise BIGINT NOT NULL,
   provider TEXT NOT NULL DEFAULT 'razorpay',
   provider_ref TEXT UNIQUE,
   status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','PAID','FAILED')),
+  listing_id BIGINT REFERENCES listings(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   paid_at TIMESTAMPTZ
 );
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS listing_id BIGINT REFERENCES listings(id) ON DELETE SET NULL;
+ALTER TABLE purchases DROP CONSTRAINT IF EXISTS purchases_kind_check;
+ALTER TABLE purchases ADD CONSTRAINT purchases_kind_check CHECK (kind IN
+  ('SELLER_PACK','SELLER_EXTRA_LISTING','LISTING_RENEWAL','BUYER_PACK','BUYER_EXTRA_UNMASKS'));
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(user_id, status);
+
+-- Keeps consumed listing credits after the corresponding listing is deleted.
+CREATE TABLE IF NOT EXISTS listing_credit_uses (
+  id BIGSERIAL PRIMARY KEY,
+  purchase_id BIGINT NOT NULL REFERENCES purchases(id),
+  listing_id BIGINT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Backfill usage for listings created before credit usage was tracked.
+WITH ranked_listings AS (
+  SELECT id, seller_id,
+         row_number() OVER (PARTITION BY seller_id ORDER BY created_at, id) AS credit_no
+  FROM listings
+), purchase_slots AS (
+  SELECT p.user_id, p.id,
+         row_number() OVER (PARTITION BY p.user_id ORDER BY p.paid_at, p.id, slot.n) AS credit_no
+  FROM purchases p
+  CROSS JOIN LATERAL generate_series(1, p.qty) AS slot(n)
+  WHERE p.status = 'PAID' AND p.kind IN ('SELLER_PACK','SELLER_EXTRA_LISTING')
+)
+INSERT INTO listing_credit_uses (purchase_id, listing_id)
+SELECT ps.id, rl.id
+FROM ranked_listings rl
+JOIN purchase_slots ps ON ps.user_id = rl.seller_id AND ps.credit_no = rl.credit_no
+ON CONFLICT (listing_id) DO NOTHING;
 
 -- One unmask per (buyer, listing); consumes 1 credit the first time only
 CREATE TABLE IF NOT EXISTS unmask_events (

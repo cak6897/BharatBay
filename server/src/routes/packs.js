@@ -4,14 +4,17 @@ import { query, withTransaction } from '../db.js';
 import { requireAuth, requireKyc, audit } from '../auth.js';
 import { config } from '../config.js';
 import { unmaskCredits } from './offers.js';
+import { listingCredits } from './listings.js';
 
 export const packsRouter = Router();
 
 export const PACKS = {
   SELLER_PACK: { amount_paise: config.pricing.packAmountPaise, qty: 1,
-    label: 'Seller Pack: 1 listing (up to 4 images)' },
+    label: 'Seller listing: 90 days (up to 4 images)' },
   SELLER_EXTRA_LISTING: { amount_paise: config.pricing.packAmountPaise, qty: 1,
-    label: 'Additional listing (up to 4 images)' },
+    label: 'Additional listing: 90 days (up to 4 images)' },
+  LISTING_RENEWAL: { amount_paise: config.pricing.packAmountPaise, qty: 1,
+    label: 'Renew listing for 90 days' },
   BUYER_PACK: { amount_paise: config.pricing.packAmountPaise, qty: 1,
     label: `Buyer Pack: ${config.pricing.unmasksPerPack} seller contact unmaskings` },
   BUYER_EXTRA_UNMASKS: { amount_paise: config.pricing.packAmountPaise, qty: 1,
@@ -20,23 +23,15 @@ export const PACKS = {
 
 // GET /wallet — credits + purchase history
 packsRouter.get('/wallet', requireAuth, async (req, res) => {
-  const listingCredits = await (async () => {
-    const { rows } = await query(
-      `SELECT COALESCE(SUM(qty),0) AS bought FROM purchases
-       WHERE user_id = $1 AND status = 'PAID' AND kind IN ('SELLER_PACK','SELLER_EXTRA_LISTING')`,
-      [req.auth.userId]);
-    const { rows: created } = await query(
-      'SELECT COUNT(*)::int AS n FROM listings WHERE seller_id = $1', [req.auth.userId]);
-    return Number(rows[0].bought) - Number(created[0].n);
-  })();
+  const availableListingCredits = await listingCredits(req.auth.userId);
   const availableUnmaskCredits = await unmaskCredits(req.auth.userId);
   const { rows: purchases } = await query(
     `SELECT id, kind, amount_paise, status, provider_ref, created_at, paid_at
      FROM purchases WHERE user_id = $1 ORDER BY created_at DESC`, [req.auth.userId]);
-  res.json({ listing_credits: listingCredits, unmask_credits: availableUnmaskCredits, purchases });
+  res.json({ listing_credits: availableListingCredits, unmask_credits: availableUnmaskCredits, purchases });
 });
 /**
- * POST /packs/purchase { kind }
+ * POST /packs/purchase { kind, listing_id? }
  * Returns a Razorpay order for checkout. Credits are granted only by the
  * verified provider webhook.
  */
@@ -45,9 +40,24 @@ packsRouter.post('/packs/purchase', requireAuth, async (req, res) => {
   const pack = PACKS[kind];
   if (!pack) return res.status(400).json({ error: 'invalid_pack' });
 
+  let listingId = null;
+  if (kind === 'LISTING_RENEWAL') {
+    listingId = Number(req.body?.listing_id);
+    if (!Number.isSafeInteger(listingId) || listingId < 1) {
+      return res.status(400).json({ error: 'invalid_listing_id' });
+    }
+    const { rows } = await query(
+      `SELECT id FROM listings
+       WHERE id = $1 AND seller_id = $2 AND status = 'ACTIVE' AND expires_at > now()`,
+      [listingId, req.auth.userId],
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'listing_not_renewable' });
+  }
+
   if (!config.razorpay.enabled) return res.status(503).json({ error: 'payments_not_configured' });
 
   const receipt = `bb${Date.now()}${crypto.randomInt(100, 999)}`;
+  const notes = listingId ? { kind, listing_id: String(listingId) } : { kind };
   let order;
   try {
     const orderRes = await fetch('https://api.razorpay.com/v1/orders', {
@@ -56,7 +66,7 @@ packsRouter.post('/packs/purchase', requireAuth, async (req, res) => {
         Authorization: `Basic ${Buffer.from(`${config.razorpay.keyId}:${config.razorpay.keySecret}`).toString('base64')}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ amount: pack.amount_paise, currency: 'INR', receipt, notes: { kind } }),
+      body: JSON.stringify({ amount: pack.amount_paise, currency: 'INR', receipt, notes }),
       signal: AbortSignal.timeout(15000),
     });
     if (!orderRes.ok) return res.status(502).json({ error: 'order_create_failed' });
@@ -69,9 +79,9 @@ packsRouter.post('/packs/purchase', requireAuth, async (req, res) => {
   }
 
   const { rows } = await query(
-    `INSERT INTO purchases (user_id, kind, qty, amount_paise, provider, provider_ref, status)
-     VALUES ($1,$2,$3,$4,'razorpay',$5,'PENDING') RETURNING id`,
-    [req.auth.userId, kind, pack.qty, pack.amount_paise, order.id],
+    `INSERT INTO purchases (user_id, kind, qty, amount_paise, provider, provider_ref, status, listing_id)
+     VALUES ($1,$2,$3,$4,'razorpay',$5,'PENDING',$6) RETURNING id`,
+    [req.auth.userId, kind, pack.qty, pack.amount_paise, order.id, listingId],
   );
   res.json({
     purchase_id: rows[0].id,
@@ -80,6 +90,43 @@ packsRouter.post('/packs/purchase', requireAuth, async (req, res) => {
     key_id: config.razorpay.keyId,
   });
 });
+
+async function completePurchase(client, purchaseId, auditAction, detail) {
+  const { rows } = await client.query(
+    'SELECT id, kind, listing_id, status FROM purchases WHERE id = $1 FOR UPDATE',
+    [purchaseId],
+  );
+  const purchase = rows[0];
+  if (!purchase || purchase.status !== 'PENDING') return purchase?.status || null;
+
+  if (purchase.kind === 'LISTING_RENEWAL') {
+    const { rows: renewed } = await client.query(
+      `UPDATE listings
+       SET expires_at = GREATEST(expires_at, now()) + INTERVAL '90 days'
+       WHERE id = $1 AND seller_id = (SELECT user_id FROM purchases WHERE id = $2)
+       RETURNING id`,
+      [purchase.listing_id, purchase.id],
+    );
+    if (!renewed[0]) {
+      await client.query("UPDATE purchases SET status = 'FAILED' WHERE id = $1", [purchase.id]);
+      await client.query(
+        'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
+        ['system', 'listing_renewal_listing_missing', JSON.stringify({ purchase_id: purchase.id })],
+      );
+      return 'FAILED';
+    }
+  }
+
+  await client.query(
+    "UPDATE purchases SET status = 'PAID', paid_at = now() WHERE id = $1 AND status = 'PENDING'",
+    [purchase.id],
+  );
+  await client.query(
+    'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
+    ['system', auditAction, JSON.stringify(detail)],
+  );
+  return 'PAID';
+}
 
 // Razorpay webhook — HMAC-verified, marks purchase PAID (idempotent)
 packsRouter.post('/payments/webhook', async (req, res) => {
@@ -100,22 +147,16 @@ packsRouter.post('/payments/webhook', async (req, res) => {
     const payment = event.payload?.payment?.entity;
     const payAmount = payment?.amount;
     const { rows } = await query(
-      'SELECT id, amount_paise, status FROM purchases WHERE provider_ref = $1', [orderId]);
+      'SELECT id, amount_paise FROM purchases WHERE provider_ref = $1', [orderId]);
     const purchase = rows[0];
-    if (purchase && purchase.status === 'PENDING') {
+    if (purchase) {
       if (payment?.currency !== 'INR' || Number(payAmount) !== Number(purchase.amount_paise)) {
-        await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1`, [purchase.id]);
+        await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1 AND status = 'PENDING'`, [purchase.id]);
         await audit('system', null, 'purchase_amount_mismatch', { purchase_id: purchase.id });
       } else {
         await withTransaction(async (client) => {
-          const r = await client.query(
-            `UPDATE purchases SET status = 'PAID', paid_at = now()
-             WHERE id = $1 AND status = 'PENDING' RETURNING id`, [purchase.id]);
-          if (r.rows[0]) {
-            await client.query(
-              'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
-              ['system', 'purchase_paid', JSON.stringify({ purchase_id: purchase.id, order_id: orderId })]);
-          }
+          await completePurchase(client, purchase.id, 'purchase_paid',
+            { purchase_id: purchase.id, order_id: orderId });
         });
       }
     }
@@ -172,15 +213,11 @@ packsRouter.post('/payments/verify', requireAuth, async (req, res) => {
     return res.status(402).json({ error: 'payment_not_captured', status: payment.status });
   }
 
+  let status;
   await withTransaction(async (client) => {
-    const r = await client.query(
-      `UPDATE purchases SET status = 'PAID', paid_at = now()
-       WHERE id = $1 AND status = 'PENDING' RETURNING id`, [purchase.id]);
-    if (r.rows[0]) {
-      await client.query(
-        'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
-        ['system', 'purchase_paid_verified', JSON.stringify({ purchase_id: purchase.id, payment_id: paymentId })]);
-    }
+    status = await completePurchase(client, purchase.id, 'purchase_paid_verified',
+      { purchase_id: purchase.id, payment_id: paymentId });
   });
-  res.json({ status: 'PAID' });
+  if (status === 'FAILED') return res.status(409).json({ error: 'listing_renewal_expired' });
+  res.json({ status: status || 'PAID' });
 });

@@ -31,7 +31,7 @@ offersRouter.post('/offers', requireAuth, requireKyc, async (req, res) => {
     return res.status(400).json({ error: 'invalid_body' });
   }
 
-  const { rows } = await query('SELECT * FROM listings WHERE id = $1', [listingId]);
+  const { rows } = await query('SELECT * FROM listings WHERE id = $1 AND expires_at > now()', [listingId]);
   const listing = rows[0];
   if (!listing || listing.status !== 'ACTIVE') return res.status(404).json({ error: 'listing_not_active' });
   if (listing.seller_id === req.auth.userId) return res.status(400).json({ error: 'own_listing' });
@@ -74,7 +74,8 @@ offersRouter.post('/offers/:id/decision', requireAuth, async (req, res) => {
   if (!Number.isSafeInteger(offerId) || offerId < 1) return res.status(404).json({ error: 'not_found' });
 
   const { rows } = await query(
-    `SELECT o.*, l.seller_id FROM offers o JOIN listings l ON l.id = o.listing_id WHERE o.id = $1`,
+    `SELECT o.*, l.seller_id FROM offers o JOIN listings l ON l.id = o.listing_id
+     WHERE o.id = $1 AND l.expires_at > now()`,
     [offerId],
   );
   const offer = rows[0];

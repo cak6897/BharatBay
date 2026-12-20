@@ -9,6 +9,7 @@ import { offersRouter } from './routes/offers.js';
 import { packsRouter } from './routes/packs.js';
 import { contactsRouter } from './routes/contacts.js';
 import { catalogRouter } from './routes/catalog.js';
+import { startListingExpiryJob } from './listingLifecycle.js';
 
 const app = express();
 
@@ -56,7 +57,11 @@ if (process.env.RUN_MIGRATE_ON_BOOT === 'true') {
 const server = app.listen(config.port, () => {
   console.log(`bharatbay server listening on :${config.port} (states: ${config.allowedStates.join(', ')})`);
 });
+const stopListingExpiryJob = startListingExpiryJob();
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { server.close(() => process.exit(0)); });
+  process.on(sig, () => {
+    stopListingExpiryJob();
+    server.close(() => process.exit(0));
+  });
 }

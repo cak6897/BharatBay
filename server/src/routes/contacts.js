@@ -18,7 +18,8 @@ contactsRouter.post('/contacts/unmask', requireKyc, async (req, res) => {
   if (!Number.isSafeInteger(listingId) || listingId < 1) return res.status(400).json({ error: 'invalid_listing_id' });
   const { rows } = await query(
     `SELECT l.id, l.seller_id, l.status, u.name, u.phone, u.email
-     FROM listings l JOIN users u ON u.id = l.seller_id WHERE l.id = $1`,
+     FROM listings l JOIN users u ON u.id = l.seller_id
+     WHERE l.id = $1 AND l.expires_at > now()`,
     [listingId],
   );
   const listing = rows[0];

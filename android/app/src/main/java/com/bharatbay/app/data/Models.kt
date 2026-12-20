@@ -74,6 +74,7 @@ data class Listing(
     val city: String = "",
     val state: String = "",
     val status: String = "ACTIVE",
+    @SerialName("expires_at") val expiresAt: String = "",
     val images: List<String> = emptyList(),
     val seller_name: String? = null,
 )
