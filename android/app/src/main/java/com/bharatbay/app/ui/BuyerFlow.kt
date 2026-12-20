@@ -154,7 +154,7 @@ fun ListingDetailPanel(
     var err by remember { mutableStateOf<String?>(null) }
     var unmasking by remember { mutableStateOf(false) }
 
-    val maxOffer = d.pricePaise * 160L / 100L
+    val minOffer = d.pricePaise * 60L / 100L
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { TextButton(onClick = onBack) { Text("← Back to results") } }
         item {
@@ -215,7 +215,7 @@ fun ListingDetailPanel(
                 Card(Modifier.padding(horizontal = 16.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Text("Make an offer", fontWeight = FontWeight.SemiBold)
-                        Text("Allowed range: ${formatPaise(d.pricePaise)} – ${formatPaise(maxOffer)} (max 60% above list)",
+                        Text("Allowed range: ${formatPaise(minOffer)} – ${formatPaise(d.pricePaise)} (60%–100% of list price)",
                             fontSize = 12.sp)
                         Spacer(Modifier.height(6.dp))
                         OutlinedTextField(

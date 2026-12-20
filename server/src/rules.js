@@ -8,7 +8,8 @@ export function parseSearchRadius(value) {
 
 export function offerBounds(listPricePaise) {
   const price = BigInt(listPricePaise);
-  return { min: price, max: price * 160n / 100n };
+  // Offers must be 60%-100% of the listing price.
+  return { min: price * 60n / 100n, max: price };
 }
 
 export function isValidOfferAmount(value, bounds) {

@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS unmask_events (
   UNIQUE (buyer_id, listing_id)
 );
 
--- Buyer offers: only after unmasking; amount is limited to 100–160% of list price in the API.
+-- Buyer offers: only after unmasking; amount is limited to 60%-100% of list price in the API.
 CREATE TABLE IF NOT EXISTS offers (
   id BIGSERIAL PRIMARY KEY,
   listing_id BIGINT NOT NULL REFERENCES listings(id),

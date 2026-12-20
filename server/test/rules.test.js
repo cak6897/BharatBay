@@ -11,15 +11,16 @@ test('PIN search radius cannot exceed 10 km', () => {
   assert.equal(parseSearchRadius('NaN'), null);
 });
 
-test('offer bounds use integer paise and cap at 160 percent', () => {
+test('offer bounds use integer paise and range 60-100 percent of list price', () => {
   const bounds = offerBounds('29900');
-  assert.equal(String(bounds.min), '29900');
-  assert.equal(String(bounds.max), '47840');
+  assert.equal(String(bounds.min), '17940');
+  assert.equal(String(bounds.max), '29900');
+  assert.equal(isValidOfferAmount('17940', bounds), true);
   assert.equal(isValidOfferAmount('29900', bounds), true);
-  assert.equal(isValidOfferAmount('47840', bounds), true);
-  assert.equal(isValidOfferAmount('47841', bounds), false);
-  assert.equal(isValidOfferAmount('29899', bounds), false);
-  assert.equal(isValidOfferAmount('478.40', bounds), false);
+  assert.equal(isValidOfferAmount('29901', bounds), false);
+  assert.equal(isValidOfferAmount('17939', bounds), false);
+  assert.equal(isValidOfferAmount('47840', bounds), false);
+  assert.equal(isValidOfferAmount('299.00', bounds), false);
 });
 
 test('masked seller contact never contains full phone or email', () => {

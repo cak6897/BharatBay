@@ -13,7 +13,7 @@ All amounts are stored and sent to the server as integer paise. Each pack costs 
 
 - The backend, not the Android client, checks and consumes listing/unmask entitlements.
 - One unmask credit is consumed per buyer/listing pair; repeat unmask requests do not consume additional credits.
-- Offers require a successful unmask for the same listing and are limited to the list price through 160% of it (at most 60% above).
+- Offers require a successful unmask for the same listing and are limited to 60%-100% of the listing price.
 - Sellers see buyer email and phone only in offers for their own listings and only when a matching unmask event exists.
 - Search results never include seller email or phone. Listing detail returns masked fields until a valid unmask exists.
 - The database records purchase amount and provider reference; client messages cannot mark a purchase paid.

@@ -44,7 +44,7 @@ Set `BB_API_BASE_URL` when building to point the app to the backend. The default
 - Exact PIN search is supported; radius search is capped server-side at 10 km. Distance is estimated using the PIN-centroid dataset, not a seller's exact address.
 - Seller contact details are excluded from public listing/search responses. The server reveals email and phone only to a KYC-verified buyer who consumes one unmask credit, and only once per listing.
 - Seller packs and each additional listing cost ₹299 (29,900 paise) for one listing with up to four images. Buyer packs and each additional buyer top-up cost ₹299 for nine unmask credits.
-- Offers require a prior unmask and are limited to 100–160% of the listing price. Seller dashboards show buyer contact details only for offers associated with a valid unmask.
+- Offers require a prior unmask and are limited to 60%-100% of the listing price. Seller dashboards show buyer contact details only for offers associated with a valid unmask.
 - No development route or client assertion can grant payment credits. Razorpay-confirmed payments are applied only by the server's signature-verified webhook.
 - KYC and payment-provider integrations are deliberately unavailable until configured. No Aadhaar numbers, scans, biometrics, or OTPs are collected or stored by the KYC flow. See [KYC provider setup](docs/KYC-DIGILOCKER.md).
 

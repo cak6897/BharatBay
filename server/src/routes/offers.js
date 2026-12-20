@@ -20,7 +20,7 @@ export async function unmaskCredits(userId, runQuery = query) {
 /**
  * POST /offers { listing_id, amount_paise }
  * Buyer must be KYC-verified, must have unmasked the seller contact for this
- * listing, and the offer must be between 1.0x and 1.6x the list price.
+ * listing, and the offer must be between 60% and 100% of the list price.
  */
 offersRouter.post('/offers', requireAuth, requireKyc, async (req, res) => {
   const listingId = Number(req.body?.listing_id);
