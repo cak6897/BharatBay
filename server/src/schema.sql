@@ -106,10 +106,13 @@ CREATE TABLE IF NOT EXISTS purchases (
   amount_paise BIGINT NOT NULL,
   provider TEXT NOT NULL DEFAULT 'razorpay',
   provider_ref TEXT UNIQUE,
-  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','PAID','FAILED')),
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','PAID','FAILED','EXPIRED')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   paid_at TIMESTAMPTZ
 );
+ALTER TABLE purchases DROP CONSTRAINT IF EXISTS purchases_status_check;
+ALTER TABLE purchases ADD CONSTRAINT purchases_status_check
+  CHECK (status IN ('PENDING','PAID','FAILED','EXPIRED'));
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(user_id, status);
 
 -- One unmask per (buyer, listing); consumes 1 credit the first time only
