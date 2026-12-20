@@ -1,6 +1,5 @@
 package com.bharatbay.app.ui
 
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -70,7 +69,11 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                             onLoggedIn()
                         }
                     } catch (e: Exception) {
-                        error = if (otpSent) "Invalid or expired OTP" else "Could not send OTP — check server"
+                        error = when {
+                            otpSent -> "Invalid or expired OTP"
+                            e.message?.contains("503") == true -> "Phone OTP delivery is not configured on this server."
+                            else -> "Could not send OTP — check server"
+                        }
                     } finally { busy = false }
                 }
             },
@@ -82,10 +85,9 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
 }
 
 @Composable
-fun KycScreen(onDone: () -> Unit) {
-    val ctx: Context = LocalContext.current
+fun KycScreen(onDone: (String) -> Unit) {
     var busy by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
+    var consent by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -97,19 +99,24 @@ fun KycScreen(onDone: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("Aadhaar eKYC via DigiLocker", fontSize = 20.sp, color = BbNavy)
+        Text("Aadhaar identity verification", fontSize = 20.sp, color = BbNavy)
         Spacer(Modifier.height(12.dp))
         Text(
-            "Verify your identity with a secure, consent-based DigiLocker share. " +
-                "BharatBay stores only your verified name — never your Aadhaar number.",
+            "BharatBay does not collect or store Aadhaar numbers, scans, biometrics, or OTPs. " +
+                "A real, approved Aadhaar KYC provider must be configured before verification can begin.",
             fontSize = 13.sp,
         )
-        Spacer(Modifier.height(20.dp))
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it.take(60) },
-            label = { Text("Full name (as on Aadhaar)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = consent, onCheckedChange = { consent = it })
+            Text(
+                "I consent to sharing identity verification data with an approved Aadhaar KYC provider.",
+                fontSize = 13.sp,
+            )
+        }
+        Text(
+            "Your consent record is stored. Identity verification remains unavailable until a provider is integrated.",
+            fontSize = 12.sp,
         )
         Spacer(Modifier.height(16.dp))
         ErrorText(error)
@@ -118,23 +125,23 @@ fun KycScreen(onDone: () -> Unit) {
                 busy = true; error = null
                 scope.launch {
                     try {
-                        val init = ApiClient.api.kycInit()
-                        if (init.mock) {
-                            ApiClient.api.kycMockVerify(mapOf("session" to init.session, "name" to name))
-                            onDone()
-                        } else {
-                            // Real flow: open DigiLocker authorize URL in browser;
-                            // server callback completes verification.
-                            error = "Open in browser: ${init.redirect_url}"
-                        }
+                        val init = ApiClient.api.kycInit(mapOf("consent" to true))
+                        error = init.message ?: "Verification status: ${init.kyc_status}"
+                        onDone(init.kyc_status)
                     } catch (e: Exception) {
-                        error = "KYC failed — try again"
+                        val status = runCatching { ApiClient.api.kycStatus().kyc_status }.getOrDefault("UNAVAILABLE")
+                        error = if (status == "UNAVAILABLE") {
+                            "No approved KYC provider is configured. Your Aadhaar details were not collected."
+                        } else {
+                            "Could not start verification. Status: $status"
+                        }
+                        onDone(status)
                     } finally { busy = false }
                 }
             },
-            enabled = !busy && name.length >= 3,
+            enabled = !busy && consent,
             colors = ButtonDefaults.buttonColors(containerColor = BbSaffron),
             modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (busy) "Verifying…" else "Verify with DigiLocker") }
+        ) { Text(if (busy) "Checking provider…" else "Continue with consent") }
     }
 }

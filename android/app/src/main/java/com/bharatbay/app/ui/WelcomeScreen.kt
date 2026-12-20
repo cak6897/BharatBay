@@ -77,10 +77,9 @@ fun WelcomeScreen(onDone: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         Text("Karnataka • Goa", color = Color(0xFFB0C4DE), fontSize = 15.sp)
-        Text("Buy & sell used cars, direct and verified", color = Color(0xFFB0C4DE), fontSize = 13.sp)
+        Text("Buy & sell cars and bikes in Goa & Karnataka", color = Color(0xFFB0C4DE), fontSize = 13.sp)
         Spacer(Modifier.height(40.dp))
-        Text("© gr8Holdings India Private Limited, 2027", color = Color(0xFF6B8CAE), fontSize = 11.sp)
-        Text("All rights reserved.", color = Color(0xFF6B8CAE), fontSize = 11.sp)
+        Text("BharatBay marketplace", color = Color(0xFF6B8CAE), fontSize = 11.sp)
     }
 }
 
@@ -100,12 +99,12 @@ fun RoleSelectScreen(onPick: (String) -> Unit, onLogout: () -> Unit) {
         Spacer(Modifier.height(24.dp))
         Button(onClick = { onPick("seller") }, modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
-            Text("I want to SELL a car", fontSize = 16.sp)
+            Text("I want to SELL a car or bike", fontSize = 16.sp)
         }
         Spacer(Modifier.height(12.dp))
         Button(onClick = { onPick("buyer") }, modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = BbSaffron)) {
-            Text("I want to BUY a car", fontSize = 16.sp)
+            Text("I want to BUY a car or bike", fontSize = 16.sp)
         }
         Spacer(Modifier.height(32.dp))
         androidx.compose.material3.TextButton(onClick = onLogout) { Text("Log out", color = BbNavy) }

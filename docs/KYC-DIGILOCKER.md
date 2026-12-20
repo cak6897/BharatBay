@@ -1,44 +1,32 @@
-# BharatBay — DigiLocker Aadhaar eKYC
+# Aadhaar KYC integration status
 
-## Why
-Trust is the core problem of a C2C used-car marketplace. Aadhaar eKYC via
-DigiLocker (consent-based, paperless) verifies both sellers and buyers.
+## Current state: unavailable
 
-## Legal design (Aadhaar Act + UIDAI regulations + DPDP Act 2023)
-- BharatBay never integrates UIDAI directly and never stores the Aadhaar
-  number, photo, or raw eAadhaar XML.
-- Flow uses **DigiLocker OAuth** (user-initiated consent) or the licensed
-  KYC provider of choice. Only **derived data** is persisted:
-  `kyc_status`, `name_on_id`, a masked reference (`XXXX-XXXX-1234`),
-  and the consent artifact (who/when/what was shared).
-- Consent artifact is stored per verification in `kyc_verifications.consent_artifact`.
-- PII is minimal by design; retention is limited to the verification record.
+The repository contains no authorized Aadhaar/DigiLocker KYC integration or provider credentials. The app does not simulate verification and will not mark a user verified. `POST /kyc/init` requires explicit consent, records only that consent and the resulting provider status, and returns `503 kyc_provider_unavailable` while no provider adapter is installed. Listing creation, contact unmasking, and offers remain server-gated on a real `VERIFIED` status.
 
-## Flows
+The KYC adapter seam is in `server/src/kycProvider.js`. A production adapter must implement `startVerification` and `verifyCallback`; the callback adapter is responsible for authenticating the provider's signed response and returning only a validated session ID, safe provider transaction reference, and `VERIFIED` or `FAILED` status. The route itself never accepts Aadhaar identifiers or client assertions of success.
 
-### Mock (dev/demo, `DIGILOCKER_MOCK=true` — default)
-1. App → `POST /kyc/init` → `{ mock: true, session }`
-2. App → `POST /kyc/mock-verify { session, name }` → user becomes `VERIFIED`
+## Required provider setup
 
-### Production (`DIGILOCKER_MOCK=false`)
-1. App → `POST /kyc/init` → `{ redirect_url }` (DigiLocker authorize URL)
-2. User completes DigiLocker consent in a browser/webview
-3. DigiLocker redirects to `GET /kyc/digilocker/callback?code=...&state=<session>`
-4. Server exchanges the code, fetches the signed eAadhaar XML, parses only
-   the name, marks the user VERIFIED, and shows a success page.
+Before enabling KYC, BharatBay needs:
 
-## Gating (enforced server-side)
-| Action | Requires KYC |
-|---|---|
-| Browse / search listings | No |
-| Publish a listing (seller) | **Yes** |
-| Unmask a seller contact (buyer) | **Yes** |
-| Place an offer (buyer) | **Yes** |
+- A real KYC provider with the legal authority and contractual approval to perform Aadhaar identity verification, and approval for BharatBay's intended use.
+- Provider integration documentation, credentials, registered HTTPS redirect/callback URLs, and callback-signature verification details.
+- A completed adapter that exchanges consent with the provider and validates provider results server-to-server. Do not treat credentials or a user-supplied callback as proof of KYC.
+- A privacy, consent, retention, deletion, and incident-response review appropriate to the provider and applicable Indian law.
 
-## Environment
-```
-DIGILOCKER_MOCK=true|false
-DIGILOCKER_CLIENT_ID=...
-DIGILOCKER_CLIENT_SECRET=...
-DIGILOCKER_REDIRECT_URI=https://your-domain/kyc/digilocker/callback
-```
+Until that work is complete, `KYC_PROVIDER=none` is the only supported value. Do not configure production to accept mock results. Existing records created by the former mock flow are reset to `UNVERIFIED` the first time the updated migration runs.
+
+## Data handling
+
+BharatBay must never collect or persist raw Aadhaar numbers, scans, biometrics, or Aadhaar OTPs. The current schema retains only the user's verification status, a consent record, an internal session identifier, the provider name, and a provider transaction/reference ID if an approved adapter supplies one. Do not place identity payloads, access tokens, or provider responses in logs, audit records, or analytics.
+
+## State and endpoint behavior
+
+- `UNVERIFIED`: no completed provider verification.
+- `IN_PROGRESS`: an approved provider has started a real verification.
+- `VERIFIED`: only a provider adapter's authenticated result can set this.
+- `FAILED`: provider-reported failure.
+- `UNAVAILABLE`: consent was recorded but no provider is configured.
+
+`POST /kyc/init` JSON body: `{"consent": true}`. `GET /kyc/status` returns the current state. The unauthenticated `POST /kyc/provider/callback` is disabled unless an adapter exists and must only be enabled when that adapter verifies callback authenticity.

@@ -15,36 +15,41 @@ contactsRouter.use((req, res, next) => requireAuth(req, res, next));
  */
 contactsRouter.post('/contacts/unmask', requireKyc, async (req, res) => {
   const listingId = Number(req.body?.listing_id);
+  if (!Number.isSafeInteger(listingId) || listingId < 1) return res.status(400).json({ error: 'invalid_listing_id' });
   const { rows } = await query(
-    `SELECT l.id, l.seller_id, u.name, u.phone, u.email
+    `SELECT l.id, l.seller_id, l.status, u.name, u.phone, u.email
      FROM listings l JOIN users u ON u.id = l.seller_id WHERE l.id = $1`,
     [listingId],
   );
   const listing = rows[0];
   if (!listing) return res.status(404).json({ error: 'not_found' });
-  if (listing.seller_id === req.auth.userId) return res.status(400).json({ error: 'own_listing' });
+  if (Number(listing.seller_id) === req.auth.userId) return res.status(400).json({ error: 'own_listing' });
+  if (listing.status !== 'ACTIVE') return res.status(404).json({ error: 'listing_not_active' });
 
-  const { rows: ev } = await query(
-    'SELECT 1 FROM unmask_events WHERE buyer_id = $1 AND listing_id = $2',
-    [req.auth.userId, listingId],
-  );
-  if (!ev[0]) {
-    try {
-      await withTransaction(async (client) => {
-        const credits = await unmaskCredits(req.auth.userId);
-        if (credits < 1) {
-          throw Object.assign(new Error('no_unmask_credits'), { code: 'no_unmask_credits' });
-        }
-        await client.query(
-          'INSERT INTO unmask_events (buyer_id, listing_id) VALUES ($1,$2)',
-          [req.auth.userId, listingId],
-        );
-      });
-    } catch (err) {
-      if (err.code === 'no_unmask_credits') return res.status(402).json({ error: err.code });
-      if (err.code === '23505') { /* raced but fine — already unmasked */ }
-      else throw err;
-    }
+  let consumed = false;
+  try {
+    await withTransaction(async (client) => {
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [req.auth.userId]);
+      const { rows: existing } = await client.query(
+        'SELECT 1 FROM unmask_events WHERE buyer_id = $1 AND listing_id = $2',
+        [req.auth.userId, listingId],
+      );
+      if (existing[0]) return;
+      const credits = await unmaskCredits(req.auth.userId, client.query.bind(client));
+      if (credits < 1) {
+        throw Object.assign(new Error('no_unmask_credits'), { code: 'no_unmask_credits' });
+      }
+      await client.query(
+        'INSERT INTO unmask_events (buyer_id, listing_id) VALUES ($1,$2)',
+        [req.auth.userId, listingId],
+      );
+      consumed = true;
+    });
+  } catch (err) {
+    if (err.code === 'no_unmask_credits') return res.status(402).json({ error: err.code });
+    throw err;
+  }
+  if (consumed) {
     await audit('user', req.auth.userId, 'contact_unmasked', { listing_id: listingId });
   }
 

@@ -33,7 +33,7 @@ fun KycBadge(status: String, onVerify: () -> Unit) {
     when (status) {
         "VERIFIED" -> Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))) {
             Text(
-                "✅ Aadhaar Verified",
+                "Identity verified by provider",
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 color = BbGreen, fontWeight = FontWeight.SemiBold,
             )
@@ -42,13 +42,17 @@ fun KycBadge(status: String, onVerify: () -> Unit) {
             Column(Modifier.padding(12.dp)) {
                 Text("⚠️ Aadhaar KYC not completed", fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (status == "IN_PROGRESS") "Verification in progress…" else
-                        "Required to sell or contact sellers (DigiLocker eKYC)",
+                    when (status) {
+                        "IN_PROGRESS" -> "Verification in progress."
+                        "UNAVAILABLE" -> "No approved KYC provider is configured; verification cannot be claimed."
+                        "FAILED" -> "Verification was not completed."
+                        else -> "Required to publish listings, unmask contacts, and make offers."
+                    },
                     fontSize = 12.sp,
                 )
                 if (status != "IN_PROGRESS") {
                     Button(onClick = onVerify, colors = ButtonDefaults.buttonColors(containerColor = BbSaffron)) {
-                        Text("Verify with DigiLocker")
+                        Text("Identity verification")
                     }
                 }
             }

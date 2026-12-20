@@ -28,10 +28,7 @@ interface BharatBayApi {
     suspend fun updateMe(@Body body: Map<String, String>): Map<String, Boolean>
 
     @POST("kyc/init")
-    suspend fun kycInit(): KycInitResp
-
-    @POST("kyc/mock-verify")
-    suspend fun kycMockVerify(@Body body: Map<String, String>): KycStatusResp
+    suspend fun kycInit(@Body body: Map<String, Boolean>): KycInitResp
 
     @GET("kyc/status")
     suspend fun kycStatus(): KycStatusResp
@@ -46,7 +43,11 @@ interface BharatBayApi {
         @Query("state") state: String? = null,
         @Query("q") q: String? = null,
         @Query("sort") sort: String? = null,
+        @Query("vehicle_type") vehicleType: String? = null,
     ): ListingsResp
+
+    @GET("catalog")
+    suspend fun catalog(@Query("type") vehicleType: String): CatalogResp
 
     @GET("listings/{id}")
     suspend fun listingDetail(@Path("id") id: Long): ListingDetail
@@ -71,9 +72,6 @@ interface BharatBayApi {
 
     @POST("packs/purchase")
     suspend fun purchasePack(@Body body: Map<String, String>): PurchaseResp
-
-    @POST("payments/dev-confirm")
-    suspend fun devConfirm(@Body body: Map<String, Long>): Map<String, String>
 
     @POST("contacts/unmask")
     suspend fun unmask(@Body body: Map<String, Long>): UnmaskResp

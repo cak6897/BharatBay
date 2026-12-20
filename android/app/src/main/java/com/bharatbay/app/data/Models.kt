@@ -20,16 +20,28 @@ data class User(
 
 @Serializable
 data class KycInitResp(
-    val mock: Boolean = false,
-    val session: String = "",
+    val kyc_status: String = "UNAVAILABLE",
+    val provider_available: Boolean = false,
     val redirect_url: String? = null,
+    val message: String? = null,
 )
 
 @Serializable
-data class KycStatusResp(val kyc_status: String)
+data class KycStatusResp(val kyc_status: String, val provider_available: Boolean = false)
+
+@Serializable
+data class CatalogEntry(val make: String, val model: String, val variant: String = "", val source: String = "")
+
+@Serializable
+data class CatalogResp(
+    @SerialName("vehicle_type") val vehicleType: String,
+    @SerialName("is_exhaustive") val isExhaustive: Boolean = false,
+    val variants: List<CatalogEntry> = emptyList(),
+)
 
 @Serializable
 data class CreateListingReq(
+    @SerialName("vehicle_type") val vehicleType: String,
     val title: String,
     val make: String,
     val model: String,
@@ -47,6 +59,7 @@ data class CreateListingReq(
 @Serializable
 data class Listing(
     val id: Long,
+    @SerialName("vehicle_type") val vehicleType: String = "CAR",
     val title: String,
     val make: String = "",
     val model: String = "",
@@ -79,6 +92,7 @@ data class SellerContact(
 @Serializable
 data class ListingDetail(
     val id: Long,
+    @SerialName("vehicle_type") val vehicleType: String = "CAR",
     val title: String,
     val make: String = "",
     val model: String = "",
@@ -116,7 +130,6 @@ data class Purchase(
 data class PurchaseResp(
     @SerialName("purchase_id") val purchaseId: Long = 0,
     val status: String = "PENDING",
-    val dev: Boolean = false,
     @SerialName("razorpay_order_id") val razorpayOrderId: String? = null,
     @SerialName("amount_paise") val amountPaise: Long? = null,
     @SerialName("key_id") val keyId: String? = null,

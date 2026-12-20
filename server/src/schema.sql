@@ -6,9 +6,12 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
   kyc_status TEXT NOT NULL DEFAULT 'UNVERIFIED'
-    CHECK (kyc_status IN ('UNVERIFIED','IN_PROGRESS','VERIFIED','FAILED')),
+    CHECK (kyc_status IN ('UNVERIFIED','IN_PROGRESS','VERIFIED','FAILED','UNAVAILABLE')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_kyc_status_check;
+ALTER TABLE users ADD CONSTRAINT users_kyc_status_check
+  CHECK (kyc_status IN ('UNVERIFIED','IN_PROGRESS','VERIFIED','FAILED','UNAVAILABLE'));
 
 CREATE TABLE IF NOT EXISTS otp_codes (
   phone TEXT PRIMARY KEY,
@@ -20,15 +23,21 @@ CREATE TABLE IF NOT EXISTS otp_codes (
 CREATE TABLE IF NOT EXISTS kyc_verifications (
   id BIGSERIAL PRIMARY KEY,
   user_id BIGINT NOT NULL REFERENCES users(id),
-  provider TEXT NOT NULL DEFAULT 'digilocker',
+  provider TEXT NOT NULL DEFAULT 'none',
   session_id TEXT UNIQUE,
-  status TEXT NOT NULL DEFAULT 'IN_PROGRESS',
-  name_on_id TEXT NOT NULL DEFAULT '',
-  last4_ref TEXT NOT NULL DEFAULT '',
+  provider_transaction_id TEXT,
+  status TEXT NOT NULL DEFAULT 'IN_PROGRESS'
+    CHECK (status IN ('IN_PROGRESS','VERIFIED','FAILED','UNAVAILABLE')),
   consent_artifact JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   verified_at TIMESTAMPTZ
 );
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS provider_transaction_id TEXT;
+ALTER TABLE kyc_verifications DROP COLUMN IF EXISTS name_on_id;
+ALTER TABLE kyc_verifications DROP COLUMN IF EXISTS last4_ref;
+ALTER TABLE kyc_verifications DROP CONSTRAINT IF EXISTS kyc_verifications_status_check;
+ALTER TABLE kyc_verifications ADD CONSTRAINT kyc_verifications_status_check
+  CHECK (status IN ('IN_PROGRESS','VERIFIED','FAILED','UNAVAILABLE'));
 
 -- Reference pincodes with centroids for radius search (Karnataka + Goa only)
 CREATE TABLE IF NOT EXISTS pincodes (
@@ -36,12 +45,27 @@ CREATE TABLE IF NOT EXISTS pincodes (
   city TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('Karnataka','Goa')),
   lat DOUBLE PRECISION NOT NULL,
-  lng DOUBLE PRECISION NOT NULL
+  lng DOUBLE PRECISION NOT NULL,
+  source TEXT NOT NULL DEFAULT 'starter dataset'
+);
+ALTER TABLE pincodes ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'starter dataset';
+
+CREATE TABLE IF NOT EXISTS vehicle_catalog (
+  id BIGSERIAL PRIMARY KEY,
+  vehicle_type TEXT NOT NULL CHECK (vehicle_type IN ('CAR','BIKE')),
+  make TEXT NOT NULL,
+  model TEXT NOT NULL,
+  variant TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL,
+  imported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (vehicle_type, make, model, variant)
 );
 
 CREATE TABLE IF NOT EXISTS listings (
   id BIGSERIAL PRIMARY KEY,
   seller_id BIGINT NOT NULL REFERENCES users(id),
+  vehicle_type TEXT NOT NULL DEFAULT 'CAR'
+    CHECK (vehicle_type IN ('CAR','BIKE')),
   title TEXT NOT NULL,
   make TEXT NOT NULL,
   model TEXT NOT NULL,
@@ -57,6 +81,10 @@ CREATE TABLE IF NOT EXISTS listings (
   status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','SOLD','EXPIRED')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS vehicle_type TEXT NOT NULL DEFAULT 'CAR';
+ALTER TABLE listings DROP CONSTRAINT IF EXISTS listings_vehicle_type_check;
+ALTER TABLE listings ADD CONSTRAINT listings_vehicle_type_check
+  CHECK (vehicle_type IN ('CAR','BIKE'));
 CREATE INDEX IF NOT EXISTS idx_listings_pincode ON listings(pincode);
 CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status);
 
@@ -93,7 +121,7 @@ CREATE TABLE IF NOT EXISTS unmask_events (
   UNIQUE (buyer_id, listing_id)
 );
 
--- Buyer offers: only after unmasking; amount between minFactor x and maxFactor x of list price
+-- Buyer offers: only after unmasking; amount is limited to 100–160% of list price in the API.
 CREATE TABLE IF NOT EXISTS offers (
   id BIGSERIAL PRIMARY KEY,
   listing_id BIGINT NOT NULL REFERENCES listings(id),

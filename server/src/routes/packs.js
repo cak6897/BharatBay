@@ -18,10 +18,8 @@ export const PACKS = {
     label: `${config.pricing.unmasksPerPack} additional seller contact unmaskings` },
 };
 
-packsRouter.use((req, res, next) => requireAuth(req, res, next));
-
 // GET /wallet — credits + purchase history
-packsRouter.get('/wallet', async (req, res) => {
+packsRouter.get('/wallet', requireAuth, async (req, res) => {
   const listingCredits = await (async () => {
     const { rows } = await query(
       `SELECT COALESCE(SUM(qty),0) AS bought FROM purchases
@@ -31,45 +29,44 @@ packsRouter.get('/wallet', async (req, res) => {
       'SELECT COUNT(*)::int AS n FROM listings WHERE seller_id = $1', [req.auth.userId]);
     return Number(rows[0].bought) - Number(created[0].n);
   })();
-  const unmaskCredits = await unmaskCredits(req.auth.userId);
+  const availableUnmaskCredits = await unmaskCredits(req.auth.userId);
   const { rows: purchases } = await query(
     `SELECT id, kind, amount_paise, status, provider_ref, created_at, paid_at
      FROM purchases WHERE user_id = $1 ORDER BY created_at DESC`, [req.auth.userId]);
-  res.json({ listing_credits: listingCredits, unmask_credits: unmaskCredits, purchases });
+  res.json({ listing_credits: listingCredits, unmask_credits: availableUnmaskCredits, purchases });
 });
-
 /**
  * POST /packs/purchase { kind }
- * Returns a Razorpay order for checkout, or (DEV_MODE) grants immediately.
+ * Returns a Razorpay order for checkout. Credits are granted only by the
+ * verified provider webhook.
  */
-packsRouter.post('/packs/purchase', async (req, res) => {
+packsRouter.post('/packs/purchase', requireAuth, async (req, res) => {
   const kind = String(req.body?.kind || '');
   const pack = PACKS[kind];
   if (!pack) return res.status(400).json({ error: 'invalid_pack' });
 
-  if (!config.razorpay.enabled && config.devMode) {
-    // Dev: grant instantly so flows can be exercised without keys
-    const { rows } = await query(
-      `INSERT INTO purchases (user_id, kind, qty, amount_paise, provider, status, paid_at)
-       VALUES ($1,$2,$3,$4,'dev','PAID', now()) RETURNING id`,
-      [req.auth.userId, kind, pack.qty, pack.amount_paise],
-    );
-    await audit('user', req.auth.userId, 'purchase_granted_dev', { kind });
-    return res.json({ purchase_id: rows[0].id, status: 'PAID', dev: true });
-  }
   if (!config.razorpay.enabled) return res.status(503).json({ error: 'payments_not_configured' });
 
   const receipt = `bb${Date.now()}${crypto.randomInt(100, 999)}`;
-  const orderRes = await fetch('https://api.razorpay.com/v1/orders', {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${config.razorpay.keyId}:${config.razorpay.keySecret}`).toString('base64')}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ amount: pack.amount_paise, currency: 'INR', receipt, notes: { kind } }),
-  });
-  if (!orderRes.ok) return res.status(502).json({ error: 'order_create_failed' });
-  const order = await orderRes.json();
+  let order;
+  try {
+    const orderRes = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${config.razorpay.keyId}:${config.razorpay.keySecret}`).toString('base64')}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ amount: pack.amount_paise, currency: 'INR', receipt, notes: { kind } }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!orderRes.ok) return res.status(502).json({ error: 'order_create_failed' });
+    order = await orderRes.json();
+  } catch {
+    return res.status(502).json({ error: 'payment_provider_unavailable' });
+  }
+  if (order.amount !== pack.amount_paise || order.currency !== 'INR' || !order.id) {
+    return res.status(502).json({ error: 'invalid_payment_order' });
+  }
 
   const { rows } = await query(
     `INSERT INTO purchases (user_id, kind, qty, amount_paise, provider, provider_ref, status)
@@ -89,20 +86,24 @@ packsRouter.post('/payments/webhook', async (req, res) => {
   const raw = (req.rawBody && Buffer.isBuffer(req.rawBody)) ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}));
   const sig = req.headers['x-razorpay-signature'] || '';
   const expected = crypto.createHmac('sha256', config.razorpay.webhookSecret).update(raw).digest('hex');
+  const signature = Buffer.from(String(sig));
+  const expectedSignature = Buffer.from(expected);
   if (!config.razorpay.webhookSecret ||
-      sig.length !== expected.length ||
-      !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      signature.length !== expectedSignature.length ||
+      !/^[a-f0-9]{64}$/i.test(String(sig)) ||
+      !crypto.timingSafeEqual(signature, expectedSignature)) {
     return res.status(400).json({ error: 'bad_signature' });
   }
   const event = JSON.parse(raw.toString('utf8'));
   if (event.event === 'payment.captured') {
     const orderId = event.payload?.payment?.entity?.order_id;
-    const payAmount = event.payload?.payment?.entity?.amount;
+    const payment = event.payload?.payment?.entity;
+    const payAmount = payment?.amount;
     const { rows } = await query(
       'SELECT id, amount_paise, status FROM purchases WHERE provider_ref = $1', [orderId]);
     const purchase = rows[0];
     if (purchase && purchase.status === 'PENDING') {
-      if (Number(payAmount) !== Number(purchase.amount_paise)) {
+      if (payment?.currency !== 'INR' || Number(payAmount) !== Number(purchase.amount_paise)) {
         await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1`, [purchase.id]);
         await audit('system', null, 'purchase_amount_mismatch', { purchase_id: purchase.id });
       } else {
@@ -120,17 +121,4 @@ packsRouter.post('/payments/webhook', async (req, res) => {
     }
   }
   res.json({ ok: true });
-});
-
-// Dev-only confirm (used when Razorpay keys are absent in dev/demo)
-packsRouter.post('/payments/dev-confirm', async (req, res) => {
-  if (!config.devMode) return res.status(403).json({ error: 'disabled' });
-  const id = Number(req.body?.purchase_id);
-  const { rows } = await query(
-    `UPDATE purchases SET status = 'PAID', paid_at = now()
-     WHERE id = $1 AND user_id = $2 AND status = 'PENDING' RETURNING id, kind`,
-    [id, req.auth.userId],
-  );
-  if (!rows[0]) return res.status(404).json({ error: 'no_pending_purchase' });
-  res.json({ status: 'PAID' });
 });

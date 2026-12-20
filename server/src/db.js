@@ -2,6 +2,12 @@ import pg from 'pg';
 import fs from 'node:fs';
 import { config } from './config.js';
 
+pg.types.setTypeParser(pg.types.builtins.INT8, (value) => {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) throw new RangeError('Database integer exceeds JSON-safe range');
+  return parsed;
+});
+
 export const pool = new pg.Pool({ ...config.db, max: 10 });
 
 export async function query(sql, params = []) {
@@ -26,6 +32,27 @@ export async function withTransaction(fn) {
 export async function migrate() {
   const sql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   await pool.query(sql);
+  await pool.query(`CREATE TABLE IF NOT EXISTS applied_migrations (
+    name TEXT PRIMARY KEY,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+  const { rows } = await query(
+    "SELECT 1 FROM applied_migrations WHERE name = 'disable_legacy_mock_entitlements_v1'",
+  );
+  if (!rows[0]) {
+    await withTransaction(async (client) => {
+      await client.query("UPDATE users SET kyc_status = 'UNVERIFIED' WHERE kyc_status = 'VERIFIED'");
+      await client.query(
+        "UPDATE kyc_verifications SET status = 'UNAVAILABLE', verified_at = NULL WHERE status = 'VERIFIED'",
+      );
+      await client.query(
+        "UPDATE purchases SET status = 'FAILED' WHERE provider = 'dev' AND status <> 'FAILED'",
+      );
+      await client.query(
+        "INSERT INTO applied_migrations (name) VALUES ('disable_legacy_mock_entitlements_v1')",
+      );
+    });
+  }
   await seedPincodes();
 }
 
@@ -48,9 +75,9 @@ async function seedPincodes() {
   ];
   for (const [pincode, city, state, lat, lng] of rows) {
     await pool.query(
-      `INSERT INTO pincodes (pincode, city, state, lat, lng) VALUES ($1,$2,$3,$4,$5)
+      `INSERT INTO pincodes (pincode, city, state, lat, lng, source) VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (pincode) DO NOTHING`,
-      [pincode, city, state, lat, lng],
+      [pincode, city, state, lat, lng, 'Approximate starter centroids; incomplete and not authoritative'],
     );
   }
 }

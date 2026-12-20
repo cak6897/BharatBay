@@ -3,6 +3,7 @@ import { query } from '../db.js';
 import { requireAuth, signToken, audit } from '../auth.js';
 import { randomOtp } from '../pincodes.js';
 import { config } from '../config.js';
+import { smsProvider } from '../smsProvider.js';
 
 export const authRouter = Router();
 
@@ -24,6 +25,9 @@ authRouter.post('/auth/otp/request', async (req, res) => {
     return res.status(400).json({ error: 'invalid_phone' });
   }
   const normalized = phone.slice(-10);
+  if (!config.devMode && !smsProvider.available) {
+    return res.status(503).json({ error: 'sms_provider_unavailable' });
+  }
   if (otpThrottled(normalized)) return res.status(429).json({ error: 'too_many_requests' });
 
   const code = randomOtp();
@@ -32,6 +36,14 @@ authRouter.post('/auth/otp/request', async (req, res) => {
      ON CONFLICT (phone) DO UPDATE SET code = $2, expires_at = now() + interval '10 minutes', attempts = 0`,
     [normalized, code],
   );
+  if (!config.devMode) {
+    try {
+      await smsProvider.sendOtp({ phone: normalized, code });
+    } catch {
+      await query('DELETE FROM otp_codes WHERE phone = $1', [normalized]);
+      return res.status(502).json({ error: 'otp_delivery_failed' });
+    }
+  }
   await audit('user', null, 'otp_requested', { phone: `***${normalized.slice(-4)}` });
 
   const body = { otp_sent: true };

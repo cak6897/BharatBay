@@ -19,39 +19,32 @@ export const config = {
   allowedStates: ['Karnataka', 'Goa'],
 
   pricing: {
-    packAmountPaise: Number(env('PACK_AMOUNT_PAISE', 29900)), // Rs 299
-    imagesPerListing: Number(env('IMAGES_PER_LISTING', 4)),
-    unmasksPerPack: Number(env('UNMASKS_PER_PACK', 9)),
+    packAmountPaise: 29900,
+    imagesPerListing: 4,
+    unmasksPerPack: 9,
   },
 
-  // Buyer offers: between minFactor x and maxFactor x of the seller list price.
-  // Default: offer must be >= list price and <= 1.6 x list price (max 60% above).
-  offer: {
-    minFactor: Number(env('OFFER_MIN_FACTOR', 1.0)),
-    maxFactor: Number(env('OFFER_MAX_FACTOR', 1.6)),
-  },
-
-  digilocker: {
-    mock: env('DIGILOCKER_MOCK', 'true') === 'true',
-    clientId: env('DIGILOCKER_CLIENT_ID', ''),
-    clientSecret: env('DIGILOCKER_CLIENT_SECRET', ''),
-    redirectUri: env('DIGILOCKER_REDIRECT_URI', ''),
-    authUrl: 'https://api.digitallocker.gov.in/public/oauth2/1/authorize',
-    tokenUrl: 'https://api.digitallocker.gov.in/public/oauth2/1/token',
-    xmlUrl: 'https://api.digitallocker.gov.in/public/oauth2/1/xml/eadhaar',
-  },
+  kycProvider: env('KYC_PROVIDER', 'none'),
+  catalogAdminToken: env('CATALOG_ADMIN_TOKEN', ''),
 
   razorpay: {
     keyId: env('RAZORPAY_KEY_ID', ''),
     keySecret: env('RAZORPAY_KEY_SECRET', ''),
     webhookSecret: env('RAZORPAY_WEBHOOK_SECRET', ''),
-    enabled: Boolean(env('RAZORPAY_KEY_ID', '') && env('RAZORPAY_KEY_SECRET', '')),
+    enabled: Boolean(
+      env('RAZORPAY_KEY_ID', '') &&
+      env('RAZORPAY_KEY_SECRET', '') &&
+      env('RAZORPAY_WEBHOOK_SECRET', ''),
+    ),
   },
 
-  // Dev-only shortcuts: OTP returned in response, payments auto-granted.
-  devMode: env('DEV_MODE', 'true') === 'true',
+  // Only exposes OTPs for local development. Payments are never simulated.
+  devMode: env('DEV_MODE', 'false') === 'true',
 };
 
 if (!config.jwtSecret || config.jwtSecret.length < 32) {
   throw new Error('JWT_SECRET must be set and at least 32 characters long');
+}
+if (config.kycProvider !== 'none') {
+  throw new Error('KYC_PROVIDER must remain "none" until an approved provider adapter is integrated');
 }

@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -18,6 +19,7 @@ import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.Listing
 import com.bharatbay.app.data.ListingDetail
 import com.bharatbay.app.data.UnmaskResp
+import com.bharatbay.app.MainActivity
 import kotlinx.coroutines.launch
 
 @Composable
@@ -48,8 +50,10 @@ fun BuyerFlow(kycStatus: String, onVerifyKyc: () -> Unit) {
 @Composable
 fun SearchTab() {
     var pincode by remember { mutableStateOf("") }
-    var radius by remember { mutableStateOf(0) }
+    var radius by remember { mutableStateOf(10) }
+    var vehicleType by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<List<Listing>>(emptyList()) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var searched by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<ListingDetail?>(null) }
     val scope = rememberCoroutineScope()
@@ -67,13 +71,20 @@ fun SearchTab() {
                 onClick = {
                     scope.launch {
                         searched = true
+                        searchError = null
                         try {
                             results = ApiClient.api.search(
                                 pincode = pincode.ifBlank { null },
-                                radiusKm = if (radius > 0) radius else null,
+                                radiusKm = if (pincode.isBlank() || radius == 0) null else radius,
                                 sort = "recent",
+                                vehicleType = vehicleType,
                             ).listings
-                        } catch (_: Exception) { results = emptyList() }
+                        } catch (e: Exception) {
+                            results = emptyList()
+                            searchError = if (e.message?.contains("503") == true)
+                                "No PIN centroid is available for this search area yet."
+                            else "Search could not be completed."
+                        }
                     }
                 },
                 enabled = pincode.isBlank() || validatePincode(pincode) != null,
@@ -81,11 +92,18 @@ fun SearchTab() {
             ) { Text("Search") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            listOf(0 to "Exact", 10 to "10 km", 25 to "25 km", 50 to "50 km").forEach { (km, label) ->
+            listOf(0 to "Exact PIN", 10 to "Within 10 km").forEach { (km, label) ->
                 FilterChip(selected = radius == km, onClick = { radius = km }, label = { Text(label) })
             }
         }
-        Text("Karnataka & Goa listings only", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(null to "All", "CAR" to "Cars", "BIKE" to "Bikes").forEach { (type, label) ->
+                FilterChip(selected = vehicleType == type, onClick = { vehicleType = type }, label = { Text(label) })
+            }
+        }
+        Text("Karnataka & Goa only. Radius is approximate and uses available PIN centroids.",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ErrorText(searchError)
 
         if (detail != null) {
             ListingDetailPanel(detail!!,
@@ -93,8 +111,8 @@ fun SearchTab() {
                 onUnmasked = { d -> detail = d })
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (searched && results.isEmpty()) {
-                    item { Text("No cars found. Try a wider radius.", fontSize = 13.sp) }
+                if (searched && results.isEmpty() && searchError == null) {
+                    item { Text("No matching vehicles found in the selected area.", fontSize = 13.sp) }
                 }
                 items(results) { l ->
                     Card(onClick = {
@@ -113,7 +131,7 @@ fun SearchTab() {
                             }
                             Column(Modifier.padding(start = 10.dp)) {
                                 Text(l.title, fontWeight = FontWeight.SemiBold)
-                                Text("${l.year} • ${l.km} km • ${l.fuel}", fontSize = 12.sp)
+                                Text("${if (l.vehicleType == "BIKE") "Bike" else "Car"} • ${l.year} • ${l.km} km • ${l.fuel}", fontSize = 12.sp)
                                 Text("${l.city} • ${l.pincode}", fontSize = 12.sp)
                                 Text(formatPaise(l.pricePaise), color = BbNavy, fontWeight = FontWeight.Bold)
                             }
@@ -151,7 +169,8 @@ fun ListingDetailPanel(
         }
         item {
             Column(Modifier.padding(horizontal = 16.dp)) {
-                Text(d.title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("${if (d.vehicleType == "BIKE") "Bike" else "Car"} · ${d.title}",
+                    fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("${d.year} • ${d.km} km • ${d.fuel} • ${d.transmission}", fontSize = 13.sp)
                 Text("${d.city}, ${d.state} • PIN ${d.pincode}", fontSize = 13.sp)
                 Text(formatPaise(d.pricePaise), fontSize = 22.sp, color = BbNavy, fontWeight = FontWeight.Bold)
@@ -259,11 +278,27 @@ fun MyOffersTab() {
 
 @Composable
 fun PacksTab(onPurchased: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var wallet by remember { mutableStateOf<com.bharatbay.app.data.Wallet?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() { try { wallet = ApiClient.api.wallet() } catch (_: Exception) { } }
+    suspend fun buy(kind: String) {
+        val order = ApiClient.api.purchasePack(mapOf("kind" to kind))
+        val launched = (context as? MainActivity)?.launchPaymentCheckout(
+            order.razorpayOrderId,
+            order.keyId,
+            order.amountPaise,
+        ) == true
+        err = if (launched) {
+            "Checkout opened. Credits are added only after Razorpay confirms payment to the server."
+        } else {
+            "Checkout could not be opened."
+        }
+        load()
+        onPurchased()
+    }
     LaunchedEffect(Unit) { load() }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -271,16 +306,19 @@ fun PacksTab(onPurchased: () -> Unit) {
             Column(Modifier.padding(16.dp)) {
                 Text("Unmask credits: ${wallet?.unmaskCredits ?: "-"}", fontWeight = FontWeight.Bold)
                 Text("Listing credits: ${wallet?.listingCredits ?: "-"}", fontWeight = FontWeight.Bold)
+                TextButton(onClick = { scope.launch { load() } }) { Text("Refresh wallet") }
             }
         }
         Button(
             onClick = {
                 scope.launch {
                     try {
-                        val r = ApiClient.api.purchasePack(mapOf("kind" to "BUYER_PACK"))
-                        if (r.dev) ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                        load(); onPurchased()
-                    } catch (e: Exception) { err = "Purchase failed" }
+                        buy("BUYER_PACK")
+                    } catch (e: Exception) {
+                        err = if (e.message?.contains("503") == true)
+                            "Payments are unavailable until Razorpay credentials and webhook are configured."
+                        else "Purchase could not be started."
+                    }
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = BbSaffron),
@@ -290,17 +328,19 @@ fun PacksTab(onPurchased: () -> Unit) {
             onClick = {
                 scope.launch {
                     try {
-                        val r = ApiClient.api.purchasePack(mapOf("kind" to "BUYER_EXTRA_UNMASKS"))
-                        if (r.dev) ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                        load(); onPurchased()
-                    } catch (e: Exception) { err = "Purchase failed" }
+                        buy("BUYER_EXTRA_UNMASKS")
+                    } catch (e: Exception) {
+                        err = if (e.message?.contains("503") == true)
+                            "Payments are unavailable until Razorpay credentials and webhook are configured."
+                        else "Purchase could not be started."
+                    }
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = BbNavy),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Top-up — ₹299 for 9 more contacts") }
         ErrorText(err)
-        Text("Payments via Razorpay. In dev/demo mode purchases are granted instantly for testing.",
+        Text("Credits are granted only after Razorpay confirms payment to the server.",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

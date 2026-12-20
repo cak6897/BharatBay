@@ -1,77 +1,69 @@
-# BharatBay 🚗
+# BharatBay
 
-**BharatBay** — a used-car **seller ↔ buyer marketplace** for **Karnataka and Goa**.
-Sellers list their cars; buyers search by PIN code, unmask seller contacts, and
-make offers up to 60% above list price. Aadhaar eKYC via DigiLocker powers trust.
-No financing, no exchange, no RC-transfer service — buyers and sellers transact
-directly; BharatBay is the verified meeting place.
+BharatBay is an Android marketplace for used cars and bikes in Goa and Karnataka. Sellers publish PIN-code listings; buyers search within a maximum 10 km PIN-centroid radius, buy seller-contact credits, unmask contacts, and make offers. Prices and payments are represented in integer paise.
 
-© gr8Holdings India Private Limited, 2027. All rights reserved.
+## Repository
 
-## Monorepo layout
-
-```
-server/    Node.js 20 (ESM) + Express + PostgreSQL 16
-android/   Kotlin 2.0.20 + Jetpack Compose (minSdk 24, targetSdk 35)
-docs/      Pricing, KYC/DigiLocker design
+```text
+server/    Node.js 20, Express, PostgreSQL 16
+android/   Kotlin, Jetpack Compose, Retrofit, Razorpay Checkout
+docs/      Pricing, KYC provider setup, catalog and PIN-centroid import
 ```
 
-## Feature set (v1.0.0)
+## Run the backend
 
-- **Phone OTP auth** (30-day JWT) for both roles; one user can be seller, buyer, or both
-- **DigiLocker Aadhaar eKYC** — required to publish listings (sellers) and to
-  unmask contacts / place offers (buyers); mock mode for dev
-- **Listings** — 1 listing + up to 4 images per ₹299 pack; Karnataka (56–59xxxx)
-  and Goa (403xxx) PIN codes only; photo upload to server (`/uploads`)
-- **PINCODE search** — exact PIN or expanding radius (10/25/50 km) using
-  haversine distance over PIN centroids; Karnataka + Goa only
-- **Contact masking** — seller mobile + email masked until a buyer spends
-  1 unmask credit per listing
-- **₹299 packs** (Razorpay, HMAC-verified webhook):
-  Seller Pack (1 listing, 4 images) · Extra listing (₹299) ·
-  Buyer Pack (9 unmaskings) · Extra unmaskings (₹299)
-- **Offers** — buyer must unmask first; amount restricted to
-  1.0×–1.6× of list price; seller dashboard shows all offers **with buyer
-  contact details + KYC status**; accepting marks the car SOLD
-
-## Quick start (server)
+Use Node.js 20.6 or newer, start PostgreSQL, then:
 
 ```bash
 cd server
-cp .env.example .env       # set JWT_SECRET (32+ chars)
+Copy-Item .env.example .env
+# Set PG* values and a JWT_SECRET of at least 32 characters in .env
 npm install
-npm run migrate            # creates schema + seeds KA/GA PIN centroids
-npm start                  # http://localhost:8080/health
+npm run migrate
+npm test
+npm start
 ```
 
-Or with Docker:
+The API listens on port 8080. Docker Compose is also available; supply the environment file explicitly, for example `docker compose --env-file server/.env up --build`. Production must use HTTPS, private database credentials, and a securely stored JWT secret.
 
-```bash
-JWT_SECRET=$(openssl rand -hex 32) DEV_MODE=true docker compose up --build
-```
-
-Dev conveniences (dev only): OTP returned in the OTP response (`dev_otp`),
-pack purchases granted instantly (`DEV_MODE=true`), mock KYC completes inline.
+OTP login requires an SMS provider adapter in production. For local-only development, `DEV_MODE=true` returns the generated OTP in the response; this switch does not simulate or grant payments.
 
 ## Android
 
-Open `android/` in Android Studio, or build with Gradle 8.9 + JDK 17:
-`gradle -p android assembleDebug`. The API base URL is a BuildConfig field
-(`BB_API_BASE_URL` env override; default `http://10.0.2.2:8080/` for emulator).
+Open `android/` in Android Studio or build with Gradle 8.9 and JDK 17:
 
-CI (`.github/workflows/android-apk.yml`) publishes
-`bharatbay-debug-apk` and `bharatbay-release-apk-unsigned` artifacts on every
-push touching `android/**`.
+```bash
+gradle -p android assembleDebug
+```
 
-## API surface
+Set `BB_API_BASE_URL` when building to point the app to the backend. The default `http://10.0.2.2:8080/` is for the Android emulator only. Use HTTPS for deployed services.
+
+## Marketplace rules
+
+- New listings must be Car or Bike, belong to Goa or Karnataka, and contain no more than four images.
+- Exact PIN search is supported; radius search is capped server-side at 10 km. Distance is estimated using the PIN-centroid dataset, not a seller's exact address.
+- Seller contact details are excluded from public listing/search responses. The server reveals email and phone only to a KYC-verified buyer who consumes one unmask credit, and only once per listing.
+- Seller packs and each additional listing cost ₹299 (29,900 paise) for one listing with up to four images. Buyer packs and each additional buyer top-up cost ₹299 for nine unmask credits.
+- Offers require a prior unmask and are limited to 100–160% of the listing price. Seller dashboards show buyer contact details only for offers associated with a valid unmask.
+- No development route or client assertion can grant payment credits. Razorpay-confirmed payments are applied only by the server's signature-verified webhook.
+- KYC and payment-provider integrations are deliberately unavailable until configured. No Aadhaar numbers, scans, biometrics, or OTPs are collected or stored by the KYC flow. See [KYC provider setup](docs/KYC-DIGILOCKER.md).
+
+## Catalog and geographic coverage
+
+Car and Bike variants have separate catalog categories and an authenticated import endpoint. The repository does not include an authoritative, complete manufacturer/OEM variant dataset, so the API explicitly reports catalog data as non-exhaustive and listings remain manually enterable. A catalog import must cite its source.
+
+The migration seeds a small set of approximate PIN centroids for demonstration. It is not complete or authoritative; radius search is only as accurate and complete as the centroid dataset. Import an authoritative dataset before using nearby results as a complete service. See [catalog and centroid imports](docs/CATALOG-AND-GEOGRAPHY.md).
+
+## API overview
 
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /auth/otp/request`, `POST /auth/otp/verify`, `GET/POST /me` |
-| KYC | `POST /kyc/init`, `POST /kyc/mock-verify`, `GET /kyc/digilocker/callback`, `GET /kyc/status` |
-| Listings | `POST /listings`, `GET /listings` (pincode/radius/state/q/sort), `GET /listings/:id`, `GET /seller/listings`, `GET /seller/dashboard` |
-| Offers | `POST /offers`, `POST /offers/:id/decision`, `GET /offers/mine` |
-| Packs | `GET /wallet`, `POST /packs/purchase`, `POST /payments/webhook`, `POST /payments/dev-confirm` |
-| Contacts | `POST /contacts/unmask` |
+| Auth/profile | `POST /auth/otp/request`, `POST /auth/otp/verify`, `GET/POST /me` |
+| KYC | `POST /kyc/init`, `POST /kyc/provider/callback`, `GET /kyc/status` |
+| Catalog | `GET /catalog?type=CAR`, `GET /catalog?type=BIKE`, `POST /admin/catalog/import` |
+| Listings | `POST /listings`, `GET /listings`, `GET /listings/:id`, `GET /seller/listings`, `GET /seller/dashboard` |
+| Offers/contacts | `POST /offers`, `POST /offers/:id/decision`, `GET /offers/mine`, `POST /contacts/unmask` |
+| Payments | `GET /wallet`, `POST /packs/purchase`, `POST /payments/webhook` |
+| PIN centroids | `POST /admin/pincodes/import` |
 
-See `docs/PRICING.md` and `docs/KYC-DIGILOCKER.md` for rules and compliance design.
+Set `CATALOG_ADMIN_TOKEN` to enable the two import endpoints. They require a `Bearer` token and a source description in every import. Further setup details are in [pricing](docs/PRICING.md), [KYC](docs/KYC-DIGILOCKER.md), and [catalog/geography](docs/CATALOG-AND-GEOGRAPHY.md).

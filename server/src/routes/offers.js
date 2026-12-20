@@ -2,16 +2,17 @@ import { Router } from 'express';
 import { query, withTransaction } from '../db.js';
 import { requireAuth, requireKyc, audit } from '../auth.js';
 import { config } from '../config.js';
+import { isValidOfferAmount, offerBounds } from '../rules.js';
 
 export const offersRouter = Router();
 
-export async function unmaskCredits(userId) {
-  const { rows } = await query(
+export async function unmaskCredits(userId, runQuery = query) {
+  const { rows } = await runQuery(
     `SELECT COALESCE(SUM(qty),0) AS packs FROM purchases
      WHERE user_id = $1 AND status = 'PAID' AND kind IN ('BUYER_PACK','BUYER_EXTRA_UNMASKS')`,
     [userId],
   );
-  const { rows: used } = await query(
+  const { rows: used } = await runQuery(
     'SELECT COUNT(*)::int AS n FROM unmask_events WHERE buyer_id = $1', [userId]);
   return Number(rows[0].packs) * config.pricing.unmasksPerPack - Number(used[0].n);
 }
@@ -19,25 +20,27 @@ export async function unmaskCredits(userId) {
 /**
  * POST /offers { listing_id, amount_paise }
  * Buyer must be KYC-verified, must have unmasked the seller contact for this
- * listing, and the offer must be between OFFER_MIN_FACTOR x and
- * OFFER_MAX_FACTOR x (default 1.0x–1.6x, i.e. max 60% above) the list price.
+ * listing, and the offer must be between 1.0x and 1.6x the list price.
  */
 offersRouter.post('/offers', requireAuth, requireKyc, async (req, res) => {
   const listingId = Number(req.body?.listing_id);
-  const amount = Number(req.body?.amount_paise);
-  if (!listingId || !amount) return res.status(400).json({ error: 'invalid_body' });
+  const rawAmount = req.body?.amount_paise;
+  const amount = String(rawAmount ?? '');
+  if (!Number.isSafeInteger(listingId) || listingId < 1 ||
+      (typeof rawAmount === 'number' && !Number.isSafeInteger(rawAmount)) || !/^\d+$/.test(amount)) {
+    return res.status(400).json({ error: 'invalid_body' });
+  }
 
   const { rows } = await query('SELECT * FROM listings WHERE id = $1', [listingId]);
   const listing = rows[0];
   if (!listing || listing.status !== 'ACTIVE') return res.status(404).json({ error: 'listing_not_active' });
   if (listing.seller_id === req.auth.userId) return res.status(400).json({ error: 'own_listing' });
 
-  const min = Math.ceil(listing.price_paise * config.offer.minFactor);
-  const max = Math.floor(listing.price_paise * config.offer.maxFactor);
-  if (amount < min || amount > max) {
+  const bounds = offerBounds(listing.price_paise);
+  if (!isValidOfferAmount(amount, bounds)) {
     return res.status(400).json({
       error: 'offer_out_of_range',
-      min_paise: min, max_paise: max,
+      min_paise: String(bounds.min), max_paise: String(bounds.max),
     });
   }
 
@@ -67,10 +70,12 @@ offersRouter.post('/offers', requireAuth, requireKyc, async (req, res) => {
 offersRouter.post('/offers/:id/decision', requireAuth, async (req, res) => {
   const action = String(req.body?.action || '').toUpperCase();
   if (!['ACCEPTED', 'REJECTED'].includes(action)) return res.status(400).json({ error: 'invalid_action' });
+  const offerId = Number(req.params.id);
+  if (!Number.isSafeInteger(offerId) || offerId < 1) return res.status(404).json({ error: 'not_found' });
 
   const { rows } = await query(
     `SELECT o.*, l.seller_id FROM offers o JOIN listings l ON l.id = o.listing_id WHERE o.id = $1`,
-    [Number(req.params.id)],
+    [offerId],
   );
   const offer = rows[0];
   if (!offer) return res.status(404).json({ error: 'not_found' });

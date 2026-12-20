@@ -17,8 +17,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bharatbay.app.data.ApiClient
+import com.bharatbay.app.data.CatalogEntry
 import com.bharatbay.app.data.CreateListingReq
 import com.bharatbay.app.data.SellerDashboard
+import com.bharatbay.app.MainActivity
 import kotlinx.coroutines.launch
 
 @Composable
@@ -55,8 +57,23 @@ fun SellerFlow(kycStatus: String, onVerifyKyc: () -> Unit) {
 
 @Composable
 fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var err by remember { mutableStateOf<String?>(null) }
+    suspend fun buyListing(kind: String) {
+        val order = ApiClient.api.purchasePack(mapOf("kind" to kind))
+        val launched = (context as? MainActivity)?.launchPaymentCheckout(
+            order.razorpayOrderId,
+            order.keyId,
+            order.amountPaise,
+        ) == true
+        err = if (launched) {
+            "Checkout opened. A listing credit is added only after Razorpay confirms payment to the server."
+        } else {
+            "Checkout could not be opened."
+        }
+        onChanged()
+    }
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Card {
@@ -68,13 +85,18 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
                         Button(onClick = {
                             scope.launch {
                                 try {
-                                    val r = ApiClient.api.purchasePack(mapOf("kind" to "SELLER_EXTRA_LISTING"))
-                                    if (r.dev) ApiClient.api.devConfirm(mapOf("purchase_id" to r.purchaseId))
-                                    onChanged()
-                                } catch (e: Exception) { err = "Purchase failed" }
+                                    val firstPack = dashboard?.listings.isNullOrEmpty() &&
+                                        (dashboard?.listingCredits ?: 0) == 0
+                                    buyListing(if (firstPack) "SELLER_PACK" else "SELLER_EXTRA_LISTING")
+                                } catch (e: Exception) {
+                                    err = if (e.message?.contains("503") == true)
+                                        "Payments are unavailable until Razorpay credentials and webhook are configured."
+                                    else "Purchase could not be started."
+                                }
                             }
                         }, colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
-                            Text("+1 Listing ₹299")
+                            Text(if (dashboard?.listings.isNullOrEmpty() == true && dashboard?.listingCredits == 0)
+                                "Start selling · ₹299" else "+1 Listing · ₹299")
                         }
                         Text("First pack: ₹299 = 1 listing\n(up to 4 images)", fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.CenterVertically))
@@ -88,7 +110,8 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
             Card {
                 Column(Modifier.padding(12.dp)) {
                     Text(l.title, fontWeight = FontWeight.Medium)
-                    Text("${l.city} • ${l.pincode} • ${formatPaise(l.pricePaise)} • ${l.status}", fontSize = 12.sp)
+                    Text("${if (l.vehicleType == "BIKE") "Bike" else "Car"} • ${l.city} • ${l.pincode} • ${formatPaise(l.pricePaise)} • ${l.status}",
+                        fontSize = 12.sp)
                 }
             }
         }
@@ -132,6 +155,10 @@ fun CreateListingTab(kycOk: Boolean, onCreated: () -> Unit) {
     val scope = rememberCoroutineScope()
     var make by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
+    var vehicleType by remember { mutableStateOf("CAR") }
+    var catalogEntries by remember { mutableStateOf<List<CatalogEntry>>(emptyList()) }
+    var catalogSearch by remember { mutableStateOf("") }
+    var catalogOpen by remember { mutableStateOf(false) }
     var year by remember { mutableStateOf("2020") }
     var km by remember { mutableStateOf("40000") }
     var price by remember { mutableStateOf("") } // rupees
@@ -151,18 +178,61 @@ fun CreateListingTab(kycOk: Boolean, onCreated: () -> Unit) {
             }
         }
     }
+    LaunchedEffect(vehicleType) {
+        catalogEntries = runCatching { ApiClient.api.catalog(vehicleType).variants }.getOrDefault(emptyList())
+    }
 
     val stateOk = validatePincode(pincode)
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!kycOk) {
-            item { Text("Complete Aadhaar KYC to publish a listing.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+            item { Text("Complete identity verification to publish a listing.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
         }
         item {
-            OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make (e.g. Maruti)") },
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = vehicleType == "CAR", onClick = { vehicleType = "CAR" }, label = { Text("Car") })
+                FilterChip(selected = vehicleType == "BIKE", onClick = { vehicleType = "BIKE" }, label = { Text("Bike") })
+            }
+            Text(
+                if (catalogEntries.isEmpty()) "OEM catalog not loaded; enter make/model manually."
+                else "${catalogEntries.size} imported variants; the catalog is not exhaustive.",
+                fontSize = 11.sp,
+            )
+            if (catalogEntries.isNotEmpty()) {
+                OutlinedTextField(
+                    value = catalogSearch,
+                    onValueChange = { catalogSearch = it },
+                    label = { Text("Find a manufacturer or variant") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Box {
+                val matchingCatalogEntries = catalogEntries.filter {
+                    "${it.make} ${it.model} ${it.variant}".contains(catalogSearch, ignoreCase = true)
+                }.take(100)
+                OutlinedButton(onClick = { catalogOpen = true }, enabled = matchingCatalogEntries.isNotEmpty()) {
+                    Text("Choose imported variant")
+                }
+                DropdownMenu(expanded = catalogOpen, onDismissRequest = { catalogOpen = false }) {
+                    matchingCatalogEntries.forEach { entry ->
+                        DropdownMenuItem(
+                            text = { Text(listOf(entry.make, entry.model, entry.variant).filter { it.isNotBlank() }.joinToString(" ")) },
+                            onClick = {
+                                make = entry.make
+                                model = listOf(entry.model, entry.variant).filter { it.isNotBlank() }.joinToString(" ")
+                                catalogOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make / manufacturer") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         item {
-            OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model (e.g. Swift VXi)") },
+            OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model / variant") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         item {
@@ -208,6 +278,7 @@ fun CreateListingTab(kycOk: Boolean, onCreated: () -> Unit) {
                     scope.launch {
                         try {
                             ApiClient.api.createListing(CreateListingReq(
+                                vehicleType = vehicleType,
                                 title = "$make $model".trim(),
                                 make = make, model = model,
                                 year = year.toIntOrNull() ?: 2020,

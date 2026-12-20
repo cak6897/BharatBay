@@ -8,11 +8,12 @@ import { listingsRouter } from './routes/listings.js';
 import { offersRouter } from './routes/offers.js';
 import { packsRouter } from './routes/packs.js';
 import { contactsRouter } from './routes/contacts.js';
+import { catalogRouter } from './routes/catalog.js';
 
 const app = express();
 
 // Keep raw body for webhook signature verification
-app.use(express.json({ limit: '8mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
+app.use(express.json({ limit: '18mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -39,6 +40,7 @@ app.use(listingsRouter);
 app.use(offersRouter);
 app.use(packsRouter);
 app.use(contactsRouter);
+app.use(catalogRouter);
 
 // centralized error handler
 app.use((err, req, res, next) => {

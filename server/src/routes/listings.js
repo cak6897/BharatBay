@@ -2,11 +2,13 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import { query, withTransaction } from '../db.js';
 import { requireAuth, requireKyc, audit } from '../auth.js';
 import { maskSellerContact } from '../masking.js';
 import { validatePincode, pincodeMeta, nearbyPincodes } from '../pincodes.js';
 import { config } from '../config.js';
+import { parseSearchRadius } from '../rules.js';
 
 export const listingsRouter = Router();
 
@@ -21,19 +23,21 @@ function saveImage(b64) {
   let ext = '.bin';
   if (buf[0] === 0xff && buf[1] === 0xd8) ext = '.jpg';
   else if (buf[0] === 0x89 && buf[1] === 0x50) ext = '.png';
+  else if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') ext = '.webp';
+  else throw Object.assign(new Error('unsupported_image_type'), { status: 400 });
   const name = `${crypto.randomUUID()}${ext}`;
   fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
   return `/uploads/${name}`;
 }
 
 // ---------- credits ----------
-export async function listingCredits(userId) {
-  const { rows } = await query(
+export async function listingCredits(userId, runQuery = query) {
+  const { rows } = await runQuery(
     `SELECT COALESCE(SUM(qty),0) AS bought FROM purchases
      WHERE user_id = $1 AND status = 'PAID' AND kind IN ('SELLER_PACK','SELLER_EXTRA_LISTING')`,
     [userId],
   );
-  const { rows: created } = await query('SELECT COUNT(*)::int AS n FROM listings WHERE seller_id = $1', [userId]);
+  const { rows: created } = await runQuery('SELECT COUNT(*)::int AS n FROM listings WHERE seller_id = $1', [userId]);
   return Number(rows[0].bought) - Number(created[0].n);
 }
 
@@ -44,42 +48,57 @@ listingsRouter.post('/listings', requireAuth, requireKyc, async (req, res) => {
   const state = validatePincode(pincode);
   if (!state) return res.status(400).json({ error: 'pincode_outside_karnataka_goa' });
 
-  const images = Array.isArray(b.images_base64) ? b.images_base64.slice(0, config.pricing.imagesPerListing) : [];
+  const images = Array.isArray(b.images_base64) ? b.images_base64 : [];
   if (images.length > config.pricing.imagesPerListing) {
     return res.status(400).json({ error: `max_${config.pricing.imagesPerListing}_images` });
+  }
+  const vehicleType = String(b.vehicle_type || '').toUpperCase();
+  if (!['CAR', 'BIKE'].includes(vehicleType)) return res.status(400).json({ error: 'invalid_vehicle_type' });
+  const rawPrice = String(b.price_paise ?? '');
+  if ((typeof b.price_paise === 'number' && !Number.isSafeInteger(b.price_paise)) ||
+      !/^\d+$/.test(rawPrice) || BigInt(rawPrice) < 1n || BigInt(rawPrice) > BigInt(Number.MAX_SAFE_INTEGER)) {
+    return res.status(400).json({ error: 'invalid_price_paise' });
+  }
+  if (!Number.isInteger(Number(b.year)) || Number(b.year) < 1886 || Number(b.year) > new Date().getFullYear() + 1 ||
+      !Number.isInteger(Number(b.km)) || Number(b.km) < 0 || Number(b.km) > 2147483647) {
+    return res.status(400).json({ error: 'invalid_vehicle_details' });
   }
 
   const meta = await pincodeMeta(pincode);
   const city = String(b.city || meta?.city || '').slice(0, 60) || state;
+  const savedImages = [];
 
   try {
+    for (const image of images) savedImages.push(saveImage(image));
     const listing = await withTransaction(async (client) => {
-      const credits = await listingCredits(req.auth.userId);
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [req.auth.userId]);
+      const credits = await listingCredits(req.auth.userId, client.query.bind(client));
       if (credits < 1) {
         throw Object.assign(new Error('no_listing_credits'), { status: 402, code: 'no_listing_credits' });
       }
       const { rows } = await client.query(
-        `INSERT INTO listings (seller_id, title, make, model, year, km, fuel, transmission,
+        `INSERT INTO listings (seller_id, vehicle_type, title, make, model, year, km, fuel, transmission,
            price_paise, description, pincode, city, state)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-        [req.auth.userId, String(b.title || `${b.make || ''} ${b.model || ''}`).slice(0, 120),
-         String(b.make || 'Unknown').slice(0, 40), String(b.model || '').slice(0, 40),
-         Number(b.year) || 2015, Number(b.km) || 0, String(b.fuel || 'Petrol').slice(0, 20),
-         String(b.transmission || 'Manual').slice(0, 20), Number(b.price_paise) || 0,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+        [req.auth.userId, vehicleType, String(b.title || `${b.make || ''} ${b.model || ''}`).slice(0, 120),
+         String(b.make || 'Unknown').slice(0, 100), String(b.model || '').slice(0, 100),
+         Number(b.year), Number(b.km), String(b.fuel || 'Petrol').slice(0, 20),
+         String(b.transmission || 'Manual').slice(0, 20), String(b.price_paise),
          String(b.description || '').slice(0, 2000), pincode, city, state],
       );
-      const saved = [];
-      for (let i = 0; i < images.length; i++) {
-        const url = saveImage(images[i]);
+      for (let i = 0; i < savedImages.length; i++) {
+        const url = savedImages[i];
         await client.query('INSERT INTO listing_images (listing_id, url, ord) VALUES ($1,$2,$3)',
           [rows[0].id, url, i]);
-        saved.push(url);
       }
-      return { ...rows[0], images: saved };
+      return { ...rows[0], images: savedImages };
     });
     await audit('user', req.auth.userId, 'listing_created', { listing_id: listing.id });
     res.status(201).json(listing);
   } catch (err) {
+    for (const image of savedImages) {
+      try { fs.unlinkSync(path.join(UPLOAD_DIR, path.basename(image))); } catch { /* best-effort cleanup */ }
+    }
     if (err.code === 'no_listing_credits') return res.status(402).json({ error: err.code });
     res.status(err.status || 500).json({ error: err.code || 'server_error' });
   }
@@ -87,22 +106,34 @@ listingsRouter.post('/listings', requireAuth, requireKyc, async (req, res) => {
 
 // ---------- search (pincode exact or radius; Karnataka + Goa only) ----------
 listingsRouter.get('/listings', async (req, res) => {
-  const { pincode, radius_km, state, q, min_price, max_price, sort, limit } = req.query;
+  const { pincode, radius_km, state, q, min_price, max_price, sort, limit, vehicle_type } = req.query;
   const params = [];
   const where = ["l.status = 'ACTIVE'"];
+  const type = vehicle_type ? String(vehicle_type).toUpperCase() : null;
+  if (type && !['CAR', 'BIKE'].includes(type)) return res.status(400).json({ error: 'invalid_vehicle_type' });
+  if (type) {
+    params.push(type);
+    where.push(`l.vehicle_type = $${params.length}`);
+  }
+  if (!pincode && radius_km !== undefined) return res.status(400).json({ error: 'pincode_required_for_radius' });
 
-  if (state && config.allowedStates.includes(state)) {
+  if (state && !config.allowedStates.includes(state)) return res.status(400).json({ error: 'unsupported_state' });
+  if (state) {
     params.push(state);
     where.push(`l.state = $${params.length}`);
   }
   if (pincode) {
     const st = validatePincode(String(pincode));
     if (!st) return res.status(400).json({ error: 'pincode_outside_karnataka_goa' });
-    const radius = Number(radius_km) || 0;
+    const radius = parseSearchRadius(radius_km);
+    if (radius === null) return res.status(400).json({ error: 'radius_must_be_between_0_and_10_km' });
     let pins = [String(pincode)];
     if (radius > 0) {
+      if (!await pincodeMeta(String(pincode))) {
+        return res.status(503).json({ error: 'pincode_centroid_unavailable' });
+      }
       const nearby = await nearbyPincodes(String(pincode), radius);
-      pins = nearby.pincodes.length ? nearby.pincodes : pins;
+      pins = nearby.pincodes;
     }
     params.push(pins);
     where.push(`l.pincode = ANY($${params.length})`);
@@ -111,15 +142,25 @@ listingsRouter.get('/listings', async (req, res) => {
     params.push(`%${String(q).slice(0, 60)}%`);
     where.push(`(l.title ILIKE $${params.length} OR l.make ILIKE $${params.length} OR l.model ILIKE $${params.length})`);
   }
-  if (min_price) { params.push(Number(min_price)); where.push(`l.price_paise >= $${params.length}`); }
-  if (max_price) { params.push(Number(max_price)); where.push(`l.price_paise <= $${params.length}`); }
+  if (min_price) {
+    if (!/^\d+$/.test(String(min_price)) || BigInt(min_price) > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return res.status(400).json({ error: 'invalid_min_price_paise' });
+    }
+    params.push(String(min_price)); where.push(`l.price_paise >= $${params.length}`);
+  }
+  if (max_price) {
+    if (!/^\d+$/.test(String(max_price)) || BigInt(max_price) > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return res.status(400).json({ error: 'invalid_max_price_paise' });
+    }
+    params.push(String(max_price)); where.push(`l.price_paise <= $${params.length}`);
+  }
 
   const order = sort === 'price_asc' ? 'l.price_paise ASC' :
     sort === 'price_desc' ? 'l.price_paise DESC' : 'l.created_at DESC';
-  params.push(Math.min(Number(limit) || 50, 100));
+  params.push(Math.min(Math.max(Number(limit) || 50, 1), 100));
 
   const { rows } = await query(
-    `SELECT l.id, l.title, l.make, l.model, l.year, l.km, l.fuel, l.transmission,
+    `SELECT l.id, l.vehicle_type, l.title, l.make, l.model, l.year, l.km, l.fuel, l.transmission,
             l.price_paise, l.pincode, l.city, l.state, l.created_at, u.name AS seller_name,
             COALESCE((SELECT json_agg(li.url ORDER BY li.ord) FROM listing_images li
               WHERE li.listing_id = l.id), '[]'::json) AS images
@@ -128,15 +169,17 @@ listingsRouter.get('/listings', async (req, res) => {
      ORDER BY ${order} LIMIT $${params.length}`,
     params,
   );
-  res.json({ listings: rows });
+  res.json({ listings: rows, distance_basis: pincode && Number(radius_km) > 0 ? 'pincode_centroids' : null });
 });
 
 // ---------- detail (contact masked unless owner or already unmasked) ----------
 listingsRouter.get('/listings/:id', async (req, res) => {
+  const listingId = Number(req.params.id);
+  if (!Number.isSafeInteger(listingId) || listingId < 1) return res.status(404).json({ error: 'not_found' });
   const { rows } = await query(
     `SELECT l.*, u.name AS seller_name, u.phone AS seller_phone, u.email AS seller_email
      FROM listings l JOIN users u ON u.id = l.seller_id WHERE l.id = $1`,
-    [Number(req.params.id)],
+    [listingId],
   );
   const l = rows[0];
   if (!l) return res.status(404).json({ error: 'not_found' });
@@ -148,13 +191,12 @@ listingsRouter.get('/listings/:id', async (req, res) => {
   try {
     const token = (req.headers.authorization || '').replace(/^Bearer /, '');
     if (token) {
-      const { jwt } = await import('jsonwebtoken');
       const payload = jwt.verify(token, config.jwtSecret);
       authUserId = Number(payload.userId);
     }
   } catch { /* anonymous browsing allowed */ }
 
-  const isOwner = authUserId === l.seller_id;
+  const isOwner = authUserId === Number(l.seller_id);
   let unmasked = false;
   if (authUserId && !isOwner) {
     const { rows: ev } = await query(
@@ -197,6 +239,7 @@ listingsRouter.get('/seller/dashboard', requireAuth, async (req, res) => {
      JOIN listings l ON l.id = o.listing_id
      JOIN users b ON b.id = o.buyer_id
      WHERE l.seller_id = $1
+       AND EXISTS (SELECT 1 FROM unmask_events u WHERE u.buyer_id = o.buyer_id AND u.listing_id = o.listing_id)
      ORDER BY o.created_at DESC`, [req.auth.userId],
   );
   res.json({ listing_credits: credits, listings, offers });
