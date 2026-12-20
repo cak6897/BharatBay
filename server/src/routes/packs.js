@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { query, withTransaction } from '../db.js';
 import { requireAuth, requireKyc, audit } from '../auth.js';
 import { config } from '../config.js';
+import { evaluatePayment } from '../rules.js';
 import { unmaskCredits } from './offers.js';
 
 export const packsRouter = Router();
@@ -124,26 +125,19 @@ packsRouter.post('/payments/webhook', async (req, res) => {
 });
 
 /**
- * POST /payments/verify { purchase_id, razorpay_payment_id }
- * Client-side checkout callback: fetch the payment entity straight from the
- * Razorpay API and confirm order + amount + captured status before granting.
- * (Authoritative path; the HMAC-verified webhook remains the redundant grant.)
+ * POST /payments/verify { razorpay_payment_id }
+ * Client-side checkout callback. The server fetches the payment entity
+ * straight from the Razorpay API, resolves the owning purchase via the
+ * payment's order_id (so the client holds no purchase state), and grants
+ * only if evaluatePayment() passes: order match + INR + exact amount +
+ * captured. The HMAC-verified webhook remains the redundant grant path.
  */
 packsRouter.post('/payments/verify', requireAuth, async (req, res) => {
   if (!config.razorpay.enabled) return res.status(503).json({ error: 'payments_not_configured' });
-  const purchaseId = Number(req.body?.purchase_id);
   const paymentId = String(req.body?.razorpay_payment_id || '');
-  if (!purchaseId || !/^pay_[A-Za-z0-9]{8,}$/.test(paymentId)) {
+  if (!/^pay_[A-Za-z0-9]{8,}$/.test(paymentId)) {
     return res.status(400).json({ error: 'invalid_body' });
   }
-
-  const { rows } = await query(
-    'SELECT id, amount_paise, provider_ref, status FROM purchases WHERE id = $1 AND user_id = $2',
-    [purchaseId, req.auth.userId]);
-  const purchase = rows[0];
-  if (!purchase) return res.status(404).json({ error: 'no_purchase' });
-  if (purchase.status === 'PAID') return res.json({ status: 'PAID' }); // idempotent
-  if (purchase.status === 'FAILED') return res.status(409).json({ error: 'purchase_failed' });
 
   let payment;
   try {
@@ -160,16 +154,28 @@ packsRouter.post('/payments/verify', requireAuth, async (req, res) => {
     return res.status(502).json({ error: 'payment_provider_unavailable' });
   }
 
-  if (payment.order_id !== purchase.provider_ref) {
-    return res.status(400).json({ error: 'order_mismatch' });
-  }
-  if (payment.currency !== 'INR' || Number(payment.amount) !== Number(purchase.amount_paise)) {
-    await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1`, [purchase.id]);
-    await audit('system', null, 'purchase_amount_mismatch_verify', { purchase_id: purchase.id });
-    return res.status(400).json({ error: 'amount_mismatch' });
-  }
-  if (payment.status !== 'captured' && payment.status !== 'authorized') {
-    return res.status(402).json({ error: 'payment_not_captured', status: payment.status });
+  // Resolve the purchase from the payment's order — scoped to this user so a
+  // payment for someone else's order can never be verified by another account.
+  const { rows } = await query(
+    `SELECT id, amount_paise, provider_ref, status FROM purchases
+      WHERE provider_ref = $1 AND user_id = $2`,
+    [payment.order_id, req.auth.userId]);
+  const purchase = rows[0];
+  if (!purchase) return res.status(404).json({ error: 'no_purchase' });
+  if (purchase.status === 'PAID') return res.json({ status: 'PAID' }); // idempotent
+  if (purchase.status !== 'PENDING') return res.status(409).json({ error: 'purchase_not_pending' });
+
+  const verdict = evaluatePayment(payment, purchase);
+  if (!verdict.ok) {
+    if (verdict.error === 'amount_mismatch' || verdict.error === 'currency_mismatch') {
+      await query(`UPDATE purchases SET status = 'FAILED' WHERE id = $1`, [purchase.id]);
+      await audit('system', null, `purchase_${verdict.error}_verify`, { purchase_id: purchase.id });
+      return res.status(400).json({ error: verdict.error });
+    }
+    if (verdict.error === 'payment_not_captured') {
+      return res.status(402).json({ error: verdict.error, status: verdict.status });
+    }
+    return res.status(400).json({ error: verdict.error });
   }
 
   await withTransaction(async (client) => {

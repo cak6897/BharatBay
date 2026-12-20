@@ -16,3 +16,21 @@ export function isValidOfferAmount(value, bounds) {
   const amount = BigInt(value);
   return amount >= bounds.min && amount <= bounds.max;
 }
+
+/**
+ * Pure decision for granting a pack purchase from a Razorpay payment entity.
+ * Returns { ok: true } or { ok: false, error, ...detail }.
+ * Grants require: order matches the purchase, INR, exact amount, captured.
+ */
+export function evaluatePayment(payment, purchase) {
+  if (!payment || !purchase) return { ok: false, error: 'missing_data' };
+  if (payment.order_id !== purchase.provider_ref) return { ok: false, error: 'order_mismatch' };
+  if (payment.currency !== 'INR') return { ok: false, error: 'currency_mismatch' };
+  if (Number(payment.amount) !== Number(purchase.amount_paise)) {
+    return { ok: false, error: 'amount_mismatch' };
+  }
+  if (payment.status !== 'captured') {
+    return { ok: false, error: 'payment_not_captured', status: payment.status };
+  }
+  return { ok: true };
+}

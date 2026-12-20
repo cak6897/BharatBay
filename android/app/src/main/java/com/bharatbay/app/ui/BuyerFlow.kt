@@ -19,7 +19,6 @@ import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.Listing
 import com.bharatbay.app.data.ListingDetail
 import com.bharatbay.app.data.UnmaskResp
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -42,7 +41,7 @@ fun BuyerFlow(kycStatus: String, onVerifyKyc: () -> Unit) {
         when (tab) {
             0 -> SearchTab()
             1 -> MyOffersTab()
-            else -> PacksTab { refresh++ }
+            else -> PacksTab()
         }
     }
 }
@@ -277,7 +276,7 @@ fun MyOffersTab() {
 }
 
 @Composable
-fun PacksTab(onPurchased: () -> Unit) {
+fun PacksTab() {
     val activity = LocalContext.current as? androidx.activity.ComponentActivity
     val scope = rememberCoroutineScope()
     var wallet by remember { mutableStateOf<com.bharatbay.app.data.Wallet?>(null) }
@@ -289,12 +288,12 @@ fun PacksTab(onPurchased: () -> Unit) {
 
     val buyer = remember {
         PackBuyer(scope, activity,
-            onRefresh = { load(); onPurchased() },
             onError = { err = it },
             onBusy = { paying = it })
     }
+    // Reload wallet after any verified payment grant
     LaunchedEffect(Unit) {
-        RazorpayResult.events.filterNotNull().collect { buyer.handle(it) }
+        WalletEvents.refresh.collect { load() }
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

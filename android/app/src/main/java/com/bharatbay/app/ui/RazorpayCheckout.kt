@@ -2,7 +2,6 @@ package com.bharatbay.app.ui
 
 import android.app.Activity
 import com.bharatbay.app.data.ApiClient
-import com.bharatbay.app.data.PurchaseResp
 import com.razorpay.Checkout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,9 +13,19 @@ sealed class RazorpayEvent {
     data class Failure(val code: Int, val message: String) : RazorpayEvent()
 }
 
-/** MainActivity writes checkout outcomes here (PaymentResultListener). */
+/**
+ * Checkout outcomes written by MainActivity (PaymentResultListener) and
+ * consumed by the always-composed collector in BharatBayApp — never by
+ * individual screens, so a payment success can never be dropped by
+ * navigating between tabs.
+ */
 object RazorpayResult {
     val events = MutableStateFlow<RazorpayEvent?>(null)
+}
+
+/** Incremented after the server verifies a payment — screens reload their wallet. */
+object WalletEvents {
+    val refresh = MutableStateFlow(0)
 }
 
 /** Opens the native Razorpay Checkout sheet for a server-created order. */
@@ -41,29 +50,28 @@ fun launchRazorpayCheckout(
 }
 
 /**
- * Shared buy flow for packs:
- *  1. POST /packs/purchase → Razorpay order (or instant grant in dev mode)
- *  2. Open native Checkout sheet
- *  3. On success → POST /packs/payments/verify (server fetches the payment
- *     entity from Razorpay, validates order + amount + captured status)
- *  4. Refresh wallet; webhook remains the redundant grant path.
+ * Starts a pack purchase: POST /packs/purchase (server creates the Razorpay
+ * order for exactly ₹299) then opens the native Checkout sheet. Verification
+ * is NOT done here — BharatBayApp's collector handles onPaymentSuccess by
+ * calling POST /payments/verify (the server resolves the purchase from the
+ * payment itself), then bumps WalletEvents.refresh so screens reload.
  */
 class PackBuyer(
     private val scope: CoroutineScope,
     private val activity: Activity?,
-    private val onRefresh: suspend () -> Unit,
     private val onError: (String) -> Unit,
     private val onBusy: (Boolean) -> Unit = {},
 ) {
-    private var pending: PurchaseResp? = null
-
     fun buy(kind: String, description: String) {
+        if (activity == null) {
+            onError("Payments unavailable in this context")
+            return
+        }
         onBusy(true)
         scope.launch {
             try {
                 val r = ApiClient.api.purchasePack(mapOf("kind" to kind))
-                if (activity != null && r.razorpayOrderId != null && r.keyId != null) {
-                    pending = r
+                if (r.razorpayOrderId != null && r.keyId != null) {
                     launchRazorpayCheckout(
                         activity, r.razorpayOrderId, r.keyId,
                         r.amountPaise ?: 29900L, description)
@@ -74,33 +82,6 @@ class PackBuyer(
                 onError("Purchase failed — try again")
             } finally {
                 onBusy(false)
-            }
-        }
-    }
-
-    fun handle(event: RazorpayEvent) {
-        RazorpayResult.events.value = null // consume
-        val p = pending ?: return
-        when (event) {
-            is RazorpayEvent.Success -> {
-                onBusy(true)
-                scope.launch {
-                    try {
-                        ApiClient.api.verifyPayment(mapOf(
-                            "purchase_id" to p.purchaseId.toString(),
-                            "razorpay_payment_id" to event.razorpayPaymentId))
-                        pending = null
-                        onRefresh()
-                    } catch (e: Exception) {
-                        onError("Payment received — verification pending; wallet updates via webhook")
-                    } finally {
-                        onBusy(false)
-                    }
-                }
-            }
-            is RazorpayEvent.Failure -> {
-                pending = null
-                onError("Payment cancelled or failed")
             }
         }
     }

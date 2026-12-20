@@ -20,7 +20,6 @@ import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.CatalogEntry
 import com.bharatbay.app.data.CreateListingReq
 import com.bharatbay.app.data.SellerDashboard
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -36,6 +35,15 @@ fun SellerFlow(kycStatus: String, onVerifyKyc: () -> Unit) {
             dashboard = ApiClient.api.sellerDashboard()
             kyc = ApiClient.api.kycStatus().kyc_status
         } catch (_: Exception) { }
+    }
+    // Reload dashboard after any verified payment grant
+    LaunchedEffect(Unit) {
+        WalletEvents.refresh.collect {
+            try {
+                dashboard = ApiClient.api.sellerDashboard()
+                kyc = ApiClient.api.kycStatus().kyc_status
+            } catch (_: Exception) { }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -63,12 +71,8 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
     var paying by remember { mutableStateOf(false) }
     val buyer = remember {
         PackBuyer(scope, activity,
-            onRefresh = { onChanged() },
             onError = { err = it },
             onBusy = { paying = it })
-    }
-    LaunchedEffect(Unit) {
-        RazorpayResult.events.filterNotNull().collect { buyer.handle(it) }
     }
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {

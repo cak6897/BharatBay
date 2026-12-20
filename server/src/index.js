@@ -57,6 +57,28 @@ const server = app.listen(config.port, () => {
   console.log(`bharatbay server listening on :${config.port} (states: ${config.allowedStates.join(', ')})`);
 });
 
+// Hourly sweep: expire abandoned PENDING checkouts (order TTL from env, default 24h)
+const PENDING_TTL_HOURS = Number(process.env.PENDING_PURCHASE_TTL_HOURS || 24);
+setInterval(async () => {
+  try {
+    const r = await pool.query(
+      `UPDATE purchases SET status = 'EXPIRED'
+       WHERE status = 'PENDING' AND created_at < now() - ($1 || ' hours')::interval
+       RETURNING id`,
+      [String(PENDING_TTL_HOURS)],
+    );
+    if (r.rowCount > 0) {
+      await pool.query(
+        'INSERT INTO audit_log (actor_type, action, detail) VALUES ($1,$2,$3)',
+        ['system', 'purchases_expired', JSON.stringify({ count: r.rowCount, ttl_hours: PENDING_TTL_HOURS })],
+      );
+      console.log(`expired ${r.rowCount} pending purchase(s)`);
+    }
+  } catch (err) {
+    console.error('purchase_expiry_sweep_failed', err.message || err);
+  }
+}, 60 * 60 * 1000).unref();
+
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => { server.close(() => process.exit(0)); });
 }
