@@ -33,6 +33,12 @@ interface BharatBayApi {
     @GET("kyc/status")
     suspend fun kycStatus(): KycStatusResp
 
+    @POST("kyc/mock-verify")
+    suspend fun kycMockVerify(@Body body: Map<String, String>): KycStatusResp
+
+    @POST("payments/verify")
+    suspend fun verifyPayment(@Body body: Map<String, String>): Map<String, String>
+
     @POST("listings")
     suspend fun createListing(@Body body: CreateListingReq): Listing
 

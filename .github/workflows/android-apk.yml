@@ -54,3 +54,18 @@ jobs:
         with:
           name: bharatbay-release-apk-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+  server-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone (SHA-256-safe, no actions/checkout)
+        run: git clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run server tests
+        working-directory: server
+        run: npm test

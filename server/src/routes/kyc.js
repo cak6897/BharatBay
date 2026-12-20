@@ -3,6 +3,7 @@ import { query } from '../db.js';
 import { requireAuth, audit } from '../auth.js';
 import { randomId } from '../pincodes.js';
 import { kycProvider } from '../kycProvider.js';
+import { config } from '../config.js';
 
 export const kycRouter = Router();
 
@@ -24,6 +25,13 @@ kycRouter.post('/kyc/init', requireAuth, async (req, res) => {
     ],
   );
   await query('UPDATE users SET kyc_status = $2 WHERE id = $1', [req.auth.userId, 'IN_PROGRESS']);
+
+  // DEV_MODE only: mock completion path so local end-to-end flows work.
+  // Never enabled in production; no identity data is collected.
+  if (config.devMode) {
+    return res.json({ mock: true, session: sessionId, kyc_status: 'IN_PROGRESS', provider_available: true });
+  }
+
   let started;
   let status = 'UNAVAILABLE';
   try {
@@ -83,4 +91,27 @@ kycRouter.post('/kyc/provider/callback', async (req, res) => {
 kycRouter.get('/kyc/status', requireAuth, async (req, res) => {
   const { rows } = await query('SELECT kyc_status FROM users WHERE id = $1', [req.auth.userId]);
   res.json({ kyc_status: rows[0]?.kyc_status || 'UNVERIFIED', provider_available: kycProvider.available });
+});
+
+/**
+ * POST /kyc/mock-verify  (DEV_MODE only)
+ * Completes a mock verification started via /kyc/init in dev mode so local
+ * end-to-end flows (listing, unmask, offers) can be exercised without a
+ * licensed KYC provider. Stores derived data only, never an Aadhaar number.
+ */
+kycRouter.post('/kyc/mock-verify', requireAuth, async (req, res) => {
+  if (!config.devMode) return res.status(403).json({ error: 'disabled' });
+  const session = String(req.body?.session || '');
+  const name = String(req.body?.name || '').slice(0, 80) || 'Verified User';
+  const { rows } = await query(
+    `UPDATE kyc_verifications
+     SET status = 'VERIFIED', name_on_id = $2, last4_ref = $3, verified_at = now()
+     WHERE session_id = $1 AND user_id = $4 AND status = 'IN_PROGRESS'
+     RETURNING id`,
+    [session, name, 'XXXX-XXXX-' + session.slice(-4), req.auth.userId],
+  );
+  if (!rows[0]) return res.status(400).json({ error: 'no_pending_session' });
+  await query(`UPDATE users SET kyc_status = 'VERIFIED' WHERE id = $1`, [req.auth.userId]);
+  await audit('user', req.auth.userId, 'kyc_verified', { provider: 'dev-mock' });
+  res.json({ kyc_status: 'VERIFIED' });
 });

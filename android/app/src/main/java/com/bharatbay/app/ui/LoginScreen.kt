@@ -126,8 +126,14 @@ fun KycScreen(onDone: (String) -> Unit) {
                 scope.launch {
                     try {
                         val init = ApiClient.api.kycInit(mapOf("consent" to true))
-                        error = init.message ?: "Verification status: ${init.kyc_status}"
-                        onDone(init.kyc_status)
+                        if (init.mock) {
+                            // DEV_MODE only: complete the mock verification inline
+                            ApiClient.api.kycMockVerify(mapOf("session" to init.session))
+                            onDone("VERIFIED")
+                        } else {
+                            error = init.message ?: "Verification status: ${init.kyc_status}"
+                            onDone(init.kyc_status)
+                        }
                     } catch (e: Exception) {
                         val status = runCatching { ApiClient.api.kycStatus().kyc_status }.getOrDefault("UNAVAILABLE")
                         error = if (status == "UNAVAILABLE") {

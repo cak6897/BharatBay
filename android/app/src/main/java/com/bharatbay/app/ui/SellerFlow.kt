@@ -20,7 +20,7 @@ import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.CatalogEntry
 import com.bharatbay.app.data.CreateListingReq
 import com.bharatbay.app.data.SellerDashboard
-import com.bharatbay.app.MainActivity
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -57,22 +57,18 @@ fun SellerFlow(kycStatus: String, onVerifyKyc: () -> Unit) {
 
 @Composable
 fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
-    val context = LocalContext.current
+    val activity = LocalContext.current as? androidx.activity.ComponentActivity
     val scope = rememberCoroutineScope()
     var err by remember { mutableStateOf<String?>(null) }
-    suspend fun buyListing(kind: String) {
-        val order = ApiClient.api.purchasePack(mapOf("kind" to kind))
-        val launched = (context as? MainActivity)?.launchPaymentCheckout(
-            order.razorpayOrderId,
-            order.keyId,
-            order.amountPaise,
-        ) == true
-        err = if (launched) {
-            "Checkout opened. A listing credit is added only after Razorpay confirms payment to the server."
-        } else {
-            "Checkout could not be opened."
-        }
-        onChanged()
+    var paying by remember { mutableStateOf(false) }
+    val buyer = remember {
+        PackBuyer(scope, activity,
+            onRefresh = { onChanged() },
+            onError = { err = it },
+            onBusy = { paying = it })
+    }
+    LaunchedEffect(Unit) {
+        RazorpayResult.events.filterNotNull().collect { buyer.handle(it) }
     }
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -83,19 +79,14 @@ fun DashboardTab(dashboard: SellerDashboard?, onChanged: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
-                            scope.launch {
-                                try {
-                                    val firstPack = dashboard?.listings.isNullOrEmpty() &&
-                                        (dashboard?.listingCredits ?: 0) == 0
-                                    buyListing(if (firstPack) "SELLER_PACK" else "SELLER_EXTRA_LISTING")
-                                } catch (e: Exception) {
-                                    err = if (e.message?.contains("503") == true)
-                                        "Payments are unavailable until Razorpay credentials and webhook are configured."
-                                    else "Purchase could not be started."
-                                }
-                            }
-                        }, colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
-                            Text(if (dashboard?.listings.isNullOrEmpty() == true && dashboard?.listingCredits == 0)
+                            val firstPack = dashboard?.listings.isNullOrEmpty() &&
+                                (dashboard?.listingCredits ?: 0) == 0
+                            buyer.buy(
+                                if (firstPack) "SELLER_PACK" else "SELLER_EXTRA_LISTING",
+                                "Seller pack: 1 listing (up to 4 images)")
+                        }, enabled = !paying, colors = ButtonDefaults.buttonColors(containerColor = BbNavy)) {
+                            Text(if (paying) "Processing…"
+                                else if (dashboard?.listings.isNullOrEmpty() == true && dashboard?.listingCredits == 0)
                                 "Start selling · ₹299" else "+1 Listing · ₹299")
                         }
                         Text("First pack: ₹299 = 1 listing\n(up to 4 images)", fontSize = 11.sp,

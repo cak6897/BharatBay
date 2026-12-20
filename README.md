@@ -67,3 +67,24 @@ The migration seeds a small set of approximate PIN centroids for demonstration. 
 | PIN centroids | `POST /admin/pincodes/import` |
 
 Set `CATALOG_ADMIN_TOKEN` to enable the two import endpoints. They require a `Bearer` token and a source description in every import. Further setup details are in [pricing](docs/PRICING.md), [KYC](docs/KYC-DIGILOCKER.md), and [catalog/geography](docs/CATALOG-AND-GEOGRAPHY.md).
+
+## Razorpay payment flow
+
+Purchases (₹299 packs) work like this:
+
+1. App calls `POST /packs/purchase` — the server creates a Razorpay order for
+   exactly ₹299 (amount enforced server-side) and stores a `PENDING` purchase.
+2. The app opens the native Razorpay Checkout sheet with that `order_id`.
+3. On success the app calls `POST /payments/verify`; the server **fetches the
+   payment entity directly from the Razorpay API** and grants the pack only if
+   the order matches, the amount matches, and the payment is captured.
+4. The HMAC-verified `POST /payments/webhook` remains the redundant grant path.
+
+## Local development (DEV_MODE=true)
+
+- OTP responses include the generated code (`dev_otp`).
+- `POST /kyc/init` returns a mock session and `POST /kyc/mock-verify` completes
+  verification — so the full sell/buy flow is testable without a licensed KYC
+  provider. Both shortcuts are hard-disabled unless `DEV_MODE=true`.
+- Payments are never simulated: without Razorpay keys, purchase endpoints
+  return `503 payments_not_configured`.

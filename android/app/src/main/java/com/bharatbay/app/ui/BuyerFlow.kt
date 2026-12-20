@@ -19,7 +19,7 @@ import com.bharatbay.app.data.ApiClient
 import com.bharatbay.app.data.Listing
 import com.bharatbay.app.data.ListingDetail
 import com.bharatbay.app.data.UnmaskResp
-import com.bharatbay.app.MainActivity
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -278,28 +278,24 @@ fun MyOffersTab() {
 
 @Composable
 fun PacksTab(onPurchased: () -> Unit) {
-    val context = LocalContext.current
+    val activity = LocalContext.current as? androidx.activity.ComponentActivity
     val scope = rememberCoroutineScope()
     var wallet by remember { mutableStateOf<com.bharatbay.app.data.Wallet?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var paying by remember { mutableStateOf(false) }
 
     suspend fun load() { try { wallet = ApiClient.api.wallet() } catch (_: Exception) { } }
-    suspend fun buy(kind: String) {
-        val order = ApiClient.api.purchasePack(mapOf("kind" to kind))
-        val launched = (context as? MainActivity)?.launchPaymentCheckout(
-            order.razorpayOrderId,
-            order.keyId,
-            order.amountPaise,
-        ) == true
-        err = if (launched) {
-            "Checkout opened. Credits are added only after Razorpay confirms payment to the server."
-        } else {
-            "Checkout could not be opened."
-        }
-        load()
-        onPurchased()
-    }
     LaunchedEffect(Unit) { load() }
+
+    val buyer = remember {
+        PackBuyer(scope, activity,
+            onRefresh = { load(); onPurchased() },
+            onError = { err = it },
+            onBusy = { paying = it })
+    }
+    LaunchedEffect(Unit) {
+        RazorpayResult.events.filterNotNull().collect { buyer.handle(it) }
+    }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card {
@@ -310,37 +306,19 @@ fun PacksTab(onPurchased: () -> Unit) {
             }
         }
         Button(
-            onClick = {
-                scope.launch {
-                    try {
-                        buy("BUYER_PACK")
-                    } catch (e: Exception) {
-                        err = if (e.message?.contains("503") == true)
-                            "Payments are unavailable until Razorpay credentials and webhook are configured."
-                        else "Purchase could not be started."
-                    }
-                }
-            },
+            onClick = { buyer.buy("BUYER_PACK", "Buyer Pack: 9 seller contact unmaskings") },
+            enabled = !paying,
             colors = ButtonDefaults.buttonColors(containerColor = BbSaffron),
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Buyer Pack — ₹299 for 9 seller contacts") }
+        ) { Text(if (paying) "Processing…" else "Buyer Pack — ₹299 for 9 seller contacts") }
         Button(
-            onClick = {
-                scope.launch {
-                    try {
-                        buy("BUYER_EXTRA_UNMASKS")
-                    } catch (e: Exception) {
-                        err = if (e.message?.contains("503") == true)
-                            "Payments are unavailable until Razorpay credentials and webhook are configured."
-                        else "Purchase could not be started."
-                    }
-                }
-            },
+            onClick = { buyer.buy("BUYER_EXTRA_UNMASKS", "9 additional seller contact unmaskings") },
+            enabled = !paying,
             colors = ButtonDefaults.buttonColors(containerColor = BbNavy),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Top-up — ₹299 for 9 more contacts") }
         ErrorText(err)
-        Text("Credits are granted only after Razorpay confirms payment to the server.",
+        Text("Paid via Razorpay Checkout; credits are granted after the server verifies the payment with Razorpay.",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -24,6 +24,8 @@ data class KycInitResp(
     val provider_available: Boolean = false,
     val redirect_url: String? = null,
     val message: String? = null,
+    val mock: Boolean = false,
+    val session: String = "",
 )
 
 @Serializable
