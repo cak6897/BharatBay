@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${PGUSER:-bharatbay}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-bharatbay}
+      POSTGRES_DB: ${PGDATABASE:-bharatbay}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-bharatbay}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: ./server
+    environment:
+      PORT: 8080
+      PGHOST: db
+      PGUSER: ${PGUSER:-bharatbay}
+      PGPASSWORD: ${PGPASSWORD:-bharatbay}
+      PGDATABASE: ${PGDATABASE:-bharatbay}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      DEV_MODE: ${DEV_MODE:-false}
+      DIGILOCKER_MOCK: ${DIGILOCKER_MOCK:-true}
+      RUN_MIGRATE_ON_BOOT: "true"
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  pgdata:
+  uploads:
